@@ -1,7 +1,7 @@
 # Upstream reference
 
 - Repository: googleapis/python-aiplatform (`client.evals`, Agent Platform SDK)
-- Reference commit: `8f905531b4ccb5476ee6caa10b3ca487f715a764` (synced from `10e9927` via bbeab40a5: Harbor import source + import mode; 5f33314b8: get import operation by name + typed import result; 41d1c1610: session input sent as session_state, agentRunConfig keys camelCase; 0baa7b2d3: FINAL_RESPONSE_QUALITY defaults to final_response_quality_v2)
+- Reference commit: `b552013dc36ed8193a8507028a7f6e5e17f8f035` (synced from `10e9927` via bbeab40a5: Harbor import source + import mode; 5f33314b8: get import operation by name + typed import result; 41d1c1610: session input sent as session_state, agentRunConfig keys camelCase; 0baa7b2d3: FINAL_RESPONSE_QUALITY defaults to final_response_quality_v2; b552013dc: HTTP 529 added to the eval retryable status codes, no Go code change)
 - Ported slice: slice 1 (see INVENTORY.md for the exact list)
 - Files read: `evals.py`, `types/evals.py`, `types/common.py`, `_evals_common.py`,
   `_evals_constant.py`, `_evals_utils.py`, `_evals_metric_loaders.py`,

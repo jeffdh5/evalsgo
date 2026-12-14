@@ -26,7 +26,7 @@ Format per the go-sdk-taste skill (v2). A human edits `status: agent` to
 - **D62** Typed import result is an `Operation.ImportedSet() (string, bool)` accessor; `Response` stays an untyped map (revisits D8, sync 5f33314b8).
 - **D64** `AgentRunConfig.SessionInput` changes from a wire map to a typed `*SessionInput{UserID, State}` (breaking field type, sync 41d1c1610).
 
-Total decisions: 66 (D1–D66), plus 17 surprises (S1–S17).
+Total decisions: 67 (D1–D67), plus 18 surprises (S1–S18).
 
 ---
 
@@ -520,6 +520,15 @@ Total decisions: 66 (D1–D66), plus 17 surprises (S1–S17).
 - blast radius: behavior
 - status: agent
 
+## M. Sync b552013dc (HTTP 529 is retryable)
+
+### D67: Where 529 (Overloaded) retries live in Go
+- options: A) change nothing: core (go-genai) already lists 529 in its default retryable codes and retries when the caller sets `HTTPOptions.RetryOptions`; pin it with a test B) add an evalsgo-level retry loop (reference `_call_with_retry`: 5 attempts, `2^attempt + U(0,1)` s) around Score/other calls C) turn core retries on by default in `NewClient`
+- pick: A — why: R15 (never re-implement retries); the reference's retry wrapper and its retryable-code set are only used by client-side metric handlers (evaluate), inference and agent runs, all out of slice (D17); the reference's own `evaluate_instances` / CRUD methods call the API client directly with no wrapper, so Go's Score/CRUD keep core's opt-in retry semantics. The reference's other codes (409, 499) only matter to those out-of-slice paths too. C would change behavior for every existing caller and is not what the reference does for in-slice calls.
+- confidence: high
+- blast radius: behavior
+- status: agent
+
 ## Surprises (reference behavior worth a look)
 
 - **S1** `_CustomCodeExecutionSpec_to_vertex` maps `remote_custom_function` to the snake key `evaluation_function` while `evaluation_function` becomes `evaluationFunction`. Mirrored.
@@ -539,3 +548,4 @@ Total decisions: 66 (D1–D66), plus 17 surprises (S1–S17).
 - **S15** (bbeab40a5) `HarborDataset.gcs_uri` is Optional and `import_mode` is never checked client-side against the source, although the docs say OVERWRITE is Harbor-only; the reference also does not reject `evaluation_set` fields that OVERWRITE ignores. Go checks both (D58, D60).
 - **S17** (41d1c1610) Before this commit the reference sent the whole `agentRunConfig` with snake_case keys (`agent_engine`, `session_input.state`) so `state` never reached the API field `session_state` (the commit subject calls this a fix; whether the server rejected or ignored it is not recorded); auto-built agent configs were affected only in key casing, which the API accepts. Now the keys are camelCase but the nested user-simulator and Gemini-agent values still go out snake_case (mixed casing within one object).
 - **S16** (5f33314b8) `get_import_evaluation_set_operation` accepts any operation name and does not check that it is an import: a delete operation's name decodes into an ImportEvaluationSetOperation with `response` None. Go behaves the same (`ImportedSet` ok=false). The reference's replay helper caps polling at 60 × 5 s; Go's `Wait` has no cap and relies on ctx (D54, unchanged).
+- **S18** (b552013dc) The reference's eval retry set (408, 409, 429, 499, 500, 502, 503, 504, 529) differs from core's default HTTP retry set (408, 429, 500, 502, 503, 504, 529): 409 Aborted and 499 Cancelled are retried only by the eval helpers. Irrelevant in-slice (D67), but worth knowing if client-side evaluate is ever ported.

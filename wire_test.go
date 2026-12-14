@@ -10,6 +10,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -922,5 +925,56 @@ func TestPageAll(t *testing.T) {
 	}
 	if _, err := (&evalsgo.Page[evalsgo.EvaluationSet]{}).Next(ctx); err != evalsgo.ErrPageDone {
 		t.Errorf("Next on last page = %v", err)
+	}
+}
+
+// TestScoreRetriesOverloaded pins that HTTP 529 (Overloaded) is retried, as
+// upstream b552013dc added it to the reference's retryable codes (oracle:
+// test_call_with_retry_retries_on_server_error[503|529]). Retries are core's
+// job (R15): with client-level RetryOptions the core retries 503 and 529 and
+// the call succeeds; without them the error reaches the caller unretried and
+// still unwraps to genai.APIError.
+func TestScoreRetriesOverloaded(t *testing.T) {
+	for _, code := range []int{503, 529} {
+		for _, retry := range []bool{true, false} {
+			var calls int
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				w.Header().Set("Content-Type", "application/json")
+				if calls == 1 {
+					w.WriteHeader(code)
+					fmt.Fprintf(w, `{"error":{"code":%d,"message":"unavailable"}}`, code)
+					return
+				}
+				fmt.Fprint(w, `{"bleuResults":{"bleuMetricValues":[{"score":0.42}]}}`)
+			}))
+			opts := genai.HTTPOptions{BaseURL: srv.URL}
+			if retry {
+				zero := 0.0
+				opts.RetryOptions = &genai.HTTPRetryOptions{InitialDelay: &zero, Jitter: &zero}
+			}
+			ctx := context.Background()
+			c, err := evalsgo.NewClient(ctx, &genai.ClientConfig{
+				Project: "my-project", Location: "us-central1",
+				HTTPClient: srv.Client(), HTTPOptions: opts,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := c.Score(ctx, evalsgo.BLEU(evalsgo.BLEUSpec{}, evalsgo.Pair{Prediction: "p", Reference: "r"}))
+			srv.Close()
+			if retry {
+				if err != nil || calls != 2 {
+					t.Errorf("code %d with retries: err=%v calls=%d, want success after 2 calls", code, err, calls)
+				} else if s, ok := res.Scores(); !ok || len(s) != 1 || s[0] != 0.42 {
+					t.Errorf("code %d: scores = %v %v", code, s, ok)
+				}
+				continue
+			}
+			var apiErr genai.APIError
+			if !errors.As(err, &apiErr) || apiErr.Code != code || calls != 1 {
+				t.Errorf("code %d without retries: err=%v calls=%d, want APIError %d after 1 call", code, err, calls, code)
+			}
+		}
 	}
 }

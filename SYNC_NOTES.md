@@ -1,30 +1,27 @@
-# Sync notes: 0baa7b2d3 (from 41d1c1610)
+# Sync notes: b552013dc (from 0baa7b2d3)
 
 ## Change summary (language-neutral)
-- Default change in the predefined metric catalog: the "final response quality" metric, when no version is given, now resolves to the latest spec, `final_response_quality_v2` (previously pinned to `final_response_quality_v1`). Giving version `v1` explicitly still yields `final_response_quality_v1`. Every other catalog entry keeps its pinned version.
-- The metrics allowed for managed (Gemini Agent) evaluation runs gain `final_response_quality_v2` (alongside `safety_v1`, `final_response_quality_v1`, `multi_turn_task_success_v1`). Previously the new default would have been rejected there.
-- Wire format: no new fields. The spec name sent for an unversioned final response quality metric changes from `final_response_quality_v1` to `final_response_quality_v2` (evaluateInstances `metric_spec_name`, evaluation run `metric` / `metric_spec_name`).
-- Types: none. Defaults: as above.
-- Reference tests (oracle): unversioned resolves to v2 and explicit v1 to v1, independently and in any order; spec parameters + step judge configs carry the v2 spec name; v2 (named or resolved from the default) passes the managed-agent check; replay tests that recorded v1 now pin v1 explicitly.
+- Behavior: HTTP status 529 (Overloaded) joins the set of status codes the evaluation helpers treat as transient and retry with exponential backoff plus jitter (set is now 408, 409, 429, 499, 500, 502, 503, 504, 529).
+- The per-metric retry wrapper now uses the shared backoff helper instead of its own copy; attempt count (5), backoff formula (2^attempt + up to 1 s jitter), fail-fast on non-retryable codes and no wait after the last attempt are unchanged.
+- Scope: the retry wrapper and the code set are used only by client-side metric computation (the local evaluate flow), inference and agent runs. Direct API calls (evaluate instances, CRUD on sets/items/runs/experiments/metrics) are not wrapped.
+- Wire format, types, defaults: no change.
+- Reference tests (oracle): retry on a 503 or 529 server error then success; 529 classified retryable alongside 429/503, while 400/403/404 are not.
 
 ## What it means for Go
-- `Predefined(FinalResponseQuality)` now resolves to `final_response_quality_v2`: removed from the pinned-version table so it falls through to the existing latest-spec table, which already mapped it to v2. `WithVersion("v1")` pins v1. Doc comment on the catalog constants updated.
-- Managed-agent allowed set gains `final_response_quality_v2`.
-- No API change. Judgment recorded in D66 (follow the reference default).
+- No production code change. Every path that uses the reference's retry set is out of slice (D17). In-slice calls keep core's retries (R15): go-genai's default retryable codes already include 529, applied when the caller sets `HTTPOptions.RetryOptions` on the client config.
+- A test pins that claim for Score: with retry options, 503 and 529 are retried and succeed; without them the error reaches the caller once and unwraps to `genai.APIError` with that code.
+- Judgment recorded in D67; S18 notes the reference's eval set vs core's default set (409/499).
 
 ## Files changed
-- `metric.go`: `pinnedVersion` (FinalResponseQuality removed), `managedAgentMetrics` (+v2), doc comments.
-- `wire_test.go`: `TestRunsCreateAgentWire` now uses `WithVersion("v1")` (mirrors the reference replay test change; wire body unchanged); new cases in `TestPredefinedResolution`; two new tests below.
-- `DECISIONS.md`, `UPSTREAM.md`, `SYNC_NOTES.md`.
+- `wire_test.go`: new test + imports (fmt, net/http, net/http/httptest).
+- `DECISIONS.md` (D67, S18, totals), `UPSTREAM.md`, `SYNC_NOTES.md`.
 
 ## Tests added
-- `TestPredefinedResolution`: +2 cases (default → v2, WithVersion("v1") → v1).
-- `TestFinalResponseQualityDefault` (oracle: test_final_response_quality_defaults_to_v2 / _explicit_v1 / _cache_isolation, TestJudgeModelStepConfigs): default and pinned resolve independently over repeated rounds; Score sends `metric_spec_name: final_response_quality_v2` with spec parameters.
-- `TestManagedAgentFinalResponseQualityV2` (oracle: test_final_response_quality_v2_passes / test_resolved_final_response_quality_passes): default, full spec name and RunMetric v2 all pass the Gemini Agent check and go out as `final_response_quality_v2`.
+- `TestScoreRetriesOverloaded` (oracle: test_call_with_retry_retries_on_server_error[503, 529], TestInferenceRetry 529 case).
 
 ## New ledger entries
-- D66 (agent, not needs-human). Notes appended to D22 and D28; S4 annotated. Total 66 decisions.
+- D67 (agent, high confidence, not needs-human). Surprise S18. Totals: 67 decisions, 18 surprises.
 
 ## Skipped
-- Lazy-metric cache isolation as such: Go has no resolution cache (resolution is a pure function), so the test pins the observable behavior (order independence) only.
-- test_evaluate.py replay change (`FINAL_RESPONSE_QUALITY(version="v1")` in agent-data evaluate): no Go test uses that combination; behavior is covered by the explicit-v1 cases.
+- Porting `_call_with_retry` / `_get_retry_backoff` and the eval retryable-code constant: their only callers (client-side evaluate metric handlers, run_inference, agent runs) are out of slice (D17), and R15 forbids a second retry layer over core.
+- Reference test refactors that only touch the out-of-slice retry helper (shared backoff function, log messages).
