@@ -510,7 +510,7 @@ func TestRunsCreateAgentWire(t *testing.T) {
 			"outputConfig":{"gcs_destination":{"output_uri_prefix":"`+gcsDest+`"}}},
 		"labels":{"label1":"value1","vertex-ai-evaluation-agent-engine-id":"456"},
 		"inferenceConfigs":{"agent-1":{
-			"agentRunConfig":{"agent_engine":"`+agent+`","user_simulator_config":{"max_turn":5}},
+			"agentRunConfig":{"agentEngine":"`+agent+`","userSimulatorConfig":{"max_turn":5}},
 			"agents":{"agent-1":{"agent_id":"agent-1","instruction":"agent-1 instruction","tools":[{"function_declarations":[{"name":"get_weather","description":"Get weather in a location"}]}]}},
 			"promptTemplate":{"prompt_template":"{prompt}"}}},
 		"evaluationExperiment":"`+res+`evaluationExperiments/exp-1"}`)
@@ -545,7 +545,7 @@ func TestRunsCreateGeminiAgentWire(t *testing.T) {
 		"dataSource":{"bigquery_request_set":{"uri":"bq://p.d.t","prompt_column":"request"}},
 		"evaluationConfig":{"metrics":[{"metric":"final_response_quality_v1","metricConfig":{"predefinedMetricSpec":{"metric_spec_name":"final_response_quality_v1"}}}],
 			"outputConfig":{"gcs_destination":{"output_uri_prefix":"`+gcsDest+`"}}},
-		"inferenceConfigs":{"gemini-agent":{"agentRunConfig":{"gemini_agent_config":{"gemini_agent":"`+agent+`"},"user_simulator_config":{"max_turn":3}}}},
+		"inferenceConfigs":{"gemini-agent":{"agentRunConfig":{"geminiAgentConfig":{"gemini_agent":"`+agent+`"},"userSimulatorConfig":{"max_turn":3}}}},
 		"evaluationExperiment":"`+res+`evaluationExperiments/exp-1"}`)
 
 	if _, err := c.Runs.Create(ctx, evalsgo.FromEvaluationSet("s"), gcsDest, []evalsgo.Metric{evalsgo.Predefined(evalsgo.GeneralQuality)}, evalsgo.WithAgent(agent)); err == nil ||
@@ -554,6 +554,45 @@ func TestRunsCreateGeminiAgentWire(t *testing.T) {
 	}
 	if n := len(f.requests()); n != 1 {
 		t.Errorf("invalid run sent requests")
+	}
+}
+
+// Mirrors test_agent_run_config_session_input_to_vertex / _from_vertex:
+// the session state is sent as sessionState, and decoded back into State.
+func TestAgentRunConfigSessionInputWire(t *testing.T) {
+	ctx, f, c := setup(t)
+	engine := "projects/p/locations/l/reasoningEngines/1"
+	run, err := c.Runs.Create(ctx, evalsgo.FromBigQuery("bq://p.d.t", evalsgo.BigQueryColumns{}), gcsDest,
+		[]evalsgo.Metric{evalsgo.Predefined(evalsgo.FinalResponseQuality)},
+		evalsgo.WithInferenceConfig("c", evalsgo.InferenceConfig{AgentRun: &evalsgo.AgentRunConfig{
+			AgentEngine:  engine,
+			SessionInput: &evalsgo.SessionInput{UserID: "user1", State: map[string]string{"key": "value"}},
+		}}),
+		evalsgo.WithExperiment(res+"evaluationExperiments/exp-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ic := f.last().Body["inferenceConfigs"].(map[string]any)["c"].(map[string]any)
+	wantBody(t, ic["agentRunConfig"].(map[string]any), `{"agentEngine":"`+engine+`",
+		"sessionInput":{"userId":"user1","sessionState":{"key":"value"}}}`)
+	si := run.InferenceConfigs["c"].AgentRun.SessionInput
+	if si == nil || si.UserID != "user1" || si.State["key"] != "value" || len(si.State) != 1 {
+		t.Errorf("decoded session input = %+v", si)
+	}
+
+	// Server form decodes, snake_case too; state keys are never rewritten.
+	for _, raw := range []string{
+		`{"agentRunConfig":{"agentEngine":"` + engine + `","sessionInput":{"userId":"user1","sessionState":{"my_key":"value"}}}}`,
+		`{"agent_run_config":{"agent_engine":"` + engine + `","session_input":{"user_id":"user1","session_state":{"my_key":"value"}}}}`,
+	} {
+		var got evalsgo.InferenceConfig
+		if err := json.Unmarshal([]byte(raw), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.AgentRun == nil || got.AgentRun.AgentEngine != engine || got.AgentRun.SessionInput == nil ||
+			got.AgentRun.SessionInput.UserID != "user1" || got.AgentRun.SessionInput.State["my_key"] != "value" {
+			t.Errorf("%s: decoded = %+v", raw, got.AgentRun)
+		}
 	}
 }
 

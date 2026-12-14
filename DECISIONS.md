@@ -24,8 +24,9 @@ Format per the go-sdk-taste skill (v2). A human edits `status: agent` to
 - **D58** Import mode OVERWRITE is `WithOverwrite(setName)` on ImportHarbor only; combining it with WithDisplayName/WithMetadata errors before sending.
 - **D61** get_import_evaluation_set_operation is `Sets.GetImportOperation(ctx, name)` returning the existing `*Operation` handle (sync 5f33314b8).
 - **D62** Typed import result is an `Operation.ImportedSet() (string, bool)` accessor; `Response` stays an untyped map (revisits D8, sync 5f33314b8).
+- **D64** `AgentRunConfig.SessionInput` changes from a wire map to a typed `*SessionInput{UserID, State}` (breaking field type, sync 41d1c1610).
 
-Total decisions: 63 (D1–D63), plus 16 surprises (S1–S16).
+Total decisions: 65 (D1–D65), plus 17 surprises (S1–S17).
 
 ---
 
@@ -61,14 +62,14 @@ Total decisions: 63 (D1–D63), plus 16 surprises (S1–S16).
 
 ### D49: Fields not typed (reachable via WithRaw / Raw())
 - options: A) type everything B) type the common path, raw for the rest
-- pick: B — untyped: EvaluationRunInferenceConfig.agent_config (EvaluationRunAgentConfig), EvaluationRunConfig.autorater_config / prompt_template, EvaluationRun.evaluationConfig / analysisConfigs / evaluation_set_snapshot details, HarborTask/HarborDataset, comet/metricx results, multimodal InstanceData.contents and content_map_instance, rubric_enhanced_contents
+- pick: B — (41d1c1610: AgentRunConfig.session_input is now typed, see D64) untyped: EvaluationRunInferenceConfig.agent_config (EvaluationRunAgentConfig), EvaluationRunConfig.autorater_config / prompt_template, EvaluationRun.evaluationConfig / analysisConfigs / evaluation_set_snapshot details, HarborTask/HarborDataset, comet/metricx results, multimodal InstanceData.contents and content_map_instance, rubric_enhanced_contents
 - confidence: med
 - blast radius: public-api
 - status: agent — needs-human
 
 ### D50: Example coverage (R18)
 - options: A) Example for every exported identifier B) also for interface methods
-- pick: A — 164 runnable examples cover every exported type, func, method, var and the catalog const group; the 11 `UnmarshalJSON` methods (json.Unmarshaler plumbing) have none
+- pick: A — 165 runnable examples cover every exported type, func, method, var and the catalog const group; the 12 `UnmarshalJSON` methods (json.Unmarshaler plumbing) have none
 - confidence: high
 - blast radius: internal
 - status: agent
@@ -381,6 +382,7 @@ Total decisions: 63 (D1–D63), plus 16 surprises (S1–S16).
 - confidence: high
 - blast radius: behavior
 - status: agent
+- note (41d1c1610): the reference now converts `agentRunConfig` itself: its keys are camelCase (`agentEngine`, `userSimulatorConfig`, `geminiAgentConfig`, `sessionInput{userId, sessionState}`), while the user-simulator and Gemini-agent values still pass through snake_case (`max_turn`, `gemini_agent`). Go mirrors this.
 
 ### D26: Run metric payloads
 - options: A) mirror t_metrics → UnifiedMetric (exclude_none) → `_UnifiedMetric_to_vertex`; unknown UnifiedMetric keys rejected (pydantic extra=forbid), so metrics named exact_match/bleu/rouge* fail in runs (S13) B) pass anything
@@ -491,6 +493,22 @@ Total decisions: 63 (D1–D63), plus 16 surprises (S1–S16).
 - blast radius: behavior
 - status: agent
 
+## K. Sync 41d1c1610 (session input sent as session_state)
+
+### D64: Shape of `AgentRunConfig.SessionInput`
+- options: A) typed `*SessionInput{UserID string; State map[string]string}` whose wire form is `{"userId", "sessionState"}` (breaking: the field was `map[string]any`) B) keep the wire map and document that callers must write `sessionState` C) keep the map and rename a `state` key on send
+- pick: A — why: the upstream fix exists because the SDK-side name (`state`) differs from the API name (`session_state`); a typed field makes that rename the SDK's job (R24/R11 spirit, D49 tiering: this is now a converter-backed type in the reference); B leaves the exact bug the commit fixes to every caller; C rewrites user maps silently. `State` stays `map[string]string` as in the reference (`dict[str, str]`). The full AgentRunConfig is still reachable via WithRaw. Decoding reads `sessionState` (camel or snake); the reference reads only `sessionState` too.
+- confidence: med
+- blast radius: public-api
+- status: agent — needs-human
+
+### D65: `SessionInput.app_name`
+- options: A) not exposed B) expose and send C) expose but never send
+- pick: A — why: the reference's converter drops it ("`app_name` is local-only"; only used for local ADK Runner/Session), local ADK agents are out of scope (D17), and R22 says do not expose what the API does not take
+- confidence: high
+- blast radius: public-api
+- status: agent
+
 ## Surprises (reference behavior worth a look)
 
 - **S1** `_CustomCodeExecutionSpec_to_vertex` maps `remote_custom_function` to the snake key `evaluation_function` while `evaluation_function` becomes `evaluationFunction`. Mirrored.
@@ -508,4 +526,5 @@ Total decisions: 63 (D1–D63), plus 16 surprises (S1–S16).
 - **S13** `t_metrics` emits `exact_match_spec`, which is not a UnifiedMetric field, so an exact_match Metric fails inside create_evaluation_run.
 - **S14** `_get_default_prompt_template` runs for agent-only inference configs too and does network calls per candidate; errors are swallowed.
 - **S15** (bbeab40a5) `HarborDataset.gcs_uri` is Optional and `import_mode` is never checked client-side against the source, although the docs say OVERWRITE is Harbor-only; the reference also does not reject `evaluation_set` fields that OVERWRITE ignores. Go checks both (D58, D60).
+- **S17** (41d1c1610) Before this commit the reference sent the whole `agentRunConfig` with snake_case keys (`agent_engine`, `session_input.state`) so `state` never reached the API field `session_state` (the commit subject calls this a fix; whether the server rejected or ignored it is not recorded); auto-built agent configs were affected only in key casing, which the API accepts. Now the keys are camelCase but the nested user-simulator and Gemini-agent values still go out snake_case (mixed casing within one object).
 - **S16** (5f33314b8) `get_import_evaluation_set_operation` accepts any operation name and does not check that it is an import: a delete operation's name decodes into an ImportEvaluationSetOperation with `response` None. Go behaves the same (`ImportedSet` ok=false). The reference's replay helper caps polling at 60 × 5 s; Go's `Wait` has no cap and relies on ctx (D54, unchanged).

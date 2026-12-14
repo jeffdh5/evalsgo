@@ -1,35 +1,34 @@
-# Sync notes: 5f33314b8 (from bbeab40a5)
+# Sync notes: 41d1c1610 (from 5f33314b8)
 
 ## Change summary (language-neutral)
-- New operation: fetch the state of an evaluation-set import by its operation resource name. Wire: `GET {operationName}` with the name used verbatim as the path, no body, no query. Only supported on the Agent Platform (Vertex) backend.
-- The import operation result is now typed: when the import succeeds, the operation's `response` carries `{"@type": "...ImportEvaluationSetResponse", "evaluationSet": "<full resource name of the created/overwritten set>"}`. While running (or on failure) there is no `response`.
-- New per-call config for the new operation: only HTTP option overrides. No new defaults, no new client-side checks.
-- Reference tests (oracle): the request is a GET whose path equals the operation name; a done operation exposes the imported set name; a running operation (`{"name": ...}` only) is not done and has no response.
+- Wire fix in "create evaluation run": the agent run config inside each inference config is now converted field by field instead of being sent as-is.
+  - Its keys go out camelCase: `agentEngine`, `userSimulatorConfig`, `geminiAgentConfig`, `sessionInput` (previously snake_case).
+  - Nested values of the user simulator and the Gemini agent config are still passed through unchanged (snake_case inside, e.g. `max_turn`, `gemini_agent`).
+  - Session input: the user ID goes out as `userId`; the session state (string→string map) goes out as `sessionState` (previously `state`, which is not the API field name). The local-only app name is no longer sent.
+- Response side: an agent run config read back from the server maps `sessionInput.userId` → user ID and `sessionInput.sessionState` → session state.
+- Types: the session input type moved (no field changes); the dict form of the agent run config now types its session input as the dict form. No new defaults, no new client-side checks.
+- Reference tests (oracle): an inference config with an agent engine + session input (user, state, app name) serializes to `{"agentEngine": ..., "sessionInput": {"userId": "user1", "sessionState": {"key": "value"}}}` with no app name; the reverse decodes user and state; the auto-built agent run config in create-run uses `agentEngine` / `geminiAgentConfig` keys.
 
 ## What it means for Go
-- Polling an import was already possible through the handle (`Operation.Poll`/`Wait`, D8/D54). What is new is resuming from a stored name, so it is ported as `Sets.GetImportOperation(ctx, name, opts...)`, returning the same handle (D61).
-- Typed result: `Operation.ImportedSet() (string, bool)`; `Response` stays a raw map (D62, revisits D8 non-breakingly).
-- Name sent verbatim; empty rejected before sending (D63).
-- Vertex-only error: no change; the Go client already refuses non-Vertex backends at construction.
-- Per-call http_options: not exposed (D44 unchanged). Async mirror: skipped (D16).
+- Wire: `AgentRunConfig.wire()` now emits camelCase keys; user simulator / Gemini agent values unchanged (note on D15).
+- Type: `AgentRunConfig.SessionInput` was a raw `map[string]any`; it is now a typed `*SessionInput{UserID, State map[string]string}` sending `userId` / `sessionState` (D64, needs-human: breaking field type).
+- `app_name` not ported (D65; local ADK only, D17).
+- Decoding: `SessionInput.UnmarshalJSON` is lenient (camel/snake) at its own level; state map keys are never rewritten (D47).
+- Auto-built agent configs (WithAgent/WithAgentInfo) pick up the new casing automatically; no logic change.
 
 ## Files changed
-- `sets.go`: `Sets.GetImportOperation`.
-- `plumbing.go`: `Operation.ImportedSet`; `Response` doc comment updated.
-- `options.go`: op name `Sets.GetImportOperation` (accepts WithRaw/WithoutValidation via allOps).
-- `fake_test.go`: canned import-done operation now uses the reference response shape (`@type` + `evaluationSet`) instead of the old guessed `{"name": ...}`.
-- `example_test.go`: `ExampleOperation_Wait` uses ImportedSet; new `ExampleSets_GetImportOperation`, `ExampleOperation_ImportedSet`.
-- `wire_test.go`: `TestSetsImportWire` asserts via ImportedSet; new `TestSetsGetImportOperationWire`.
+- `run_types.go`: `AgentRunConfig.SessionInput` type, `AgentRunConfig.wire()` key casing, new `SessionInput` type (+ UnmarshalJSON, wire).
+- `wire_test.go`: `TestRunsCreateAgentWire` and `TestRunsCreateGeminiAgentWire` bodies now expect `agentEngine` / `geminiAgentConfig` / `userSimulatorConfig` (per the updated TestCreateEvaluationRunGeminiAgent assertions); new test below.
+- `example_test.go`: new `ExampleSessionInput`.
 - `DECISIONS.md`, `API.md`, `INVENTORY.md`, `UPSTREAM.md`.
 
 ## Tests added
-- `TestSetsGetImportOperationWire` (oracle: test_get_import_evaluation_set_operation_gets_operation_name / _returns_imported_set / _returns_running_operation): GET on the verbatim name with empty body; done op → ImportedSet; running op → not done, no response, ok=false; empty name and foreign option fail before sending; delete op → ok=false.
-- `ExampleSets_GetImportOperation`, `ExampleOperation_ImportedSet`.
+- `TestAgentRunConfigSessionInputWire` (oracle: test_agent_run_config_session_input_to_vertex / _from_vertex): request body `agentRunConfig` equals `{"agentEngine", "sessionInput":{"userId","sessionState"}}`; run response decodes back into `SessionInput`; camelCase and snake_case server forms both decode, state keys (`my_key`) kept verbatim.
+- `ExampleSessionInput`.
 
 ## New ledger entries
-- D61 (needs-human), D62 (needs-human), D63; surprise S16. Note appended to D8; D50 example count updated to 164.
+- D64 (needs-human), D65; surprise S17. Notes appended to D15 and D49; D50 counts updated (165 examples, 12 UnmarshalJSON).
 
 ## Skipped
-- Async variant (D16: Go callers use goroutines).
-- `config.http_options` (D44).
-- Replay tests (live autopush Harbor import; no recorded responses available to the port). Their assertions are covered by the unit-test oracle above.
+- `app_name` (D65: local-only, converter drops it).
+- `AgentRunConfigDict` typing change and the SessionInput class move: Python-only typing, no Go meaning.

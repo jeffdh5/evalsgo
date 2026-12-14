@@ -48,6 +48,7 @@
 - `BigQueryColumns`, `Sampling`
 - `PromptTemplate`; `InlineTemplate(t)`, `TemplateFromGCS(uri)`; `Inline()`, `GCSURI()` — R4, R12, D20
 - `InferenceConfig`, `AgentRunConfig`, `UserSimulatorConfig`, `AgentInfo`, `AgentConfig` — D48
+- `SessionInput{UserID, State}` (`AgentRunConfig.SessionInput`; wire `sessionInput{userId, sessionState}`, no app_name) — D64, D65
 - `LossAnalysisConfig`, `RedTeamingConfig`, `VulnerableTool`
 - `EvaluationRun{..., DataSource, Results, InferenceConfigs, ResultItems}`, `Raw()`, `Done()`; `RunResults`; `RunState` — R11, R14
 

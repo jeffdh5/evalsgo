@@ -97,6 +97,7 @@ Gemini Enterprise Agent Platform mode"). Paths are relative to
 - judge_model_step_configs keys: intent_extraction, rubric_generation,
   rubric_validation.
 - UserSimulatorConfig.max_turn default 5 (SDK).
+- SessionInput: user_id, state (wire `sessionState`); app_name local-only, never sent (41d1c1610).
 
 ## Mutually exclusive pairs
 

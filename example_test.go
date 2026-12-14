@@ -1278,6 +1278,15 @@ func ExampleAgentRunConfig() {
 	// Output: 4
 }
 
+func ExampleSessionInput() {
+	cfg := evalsgo.InferenceConfig{AgentRun: &evalsgo.AgentRunConfig{
+		AgentEngine:  "projects/123/locations/us-central1/reasoningEngines/456",
+		SessionInput: &evalsgo.SessionInput{UserID: "user1", State: map[string]string{"plan": "gold"}},
+	}}
+	fmt.Println(cfg.AgentRun.SessionInput.UserID, cfg.AgentRun.SessionInput.State["plan"])
+	// Output: user1 gold
+}
+
 func ExampleUserSimulatorConfig() {
 	u := evalsgo.UserSimulatorConfig{ModelName: "gemini-2.5-flash", MaxTurn: 6}
 	fmt.Println(u.ModelName, u.MaxTurn)

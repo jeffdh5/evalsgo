@@ -227,8 +227,8 @@ type AgentRunConfig struct {
 	GeminiAgent string `json:"-"`
 	// UserSimulator configures the simulated user of multi-turn runs.
 	UserSimulator *UserSimulatorConfig `json:"userSimulatorConfig,omitempty"`
-	// SessionInput is the session input in wire form.
-	SessionInput map[string]any `json:"sessionInput,omitempty"`
+	// SessionInput initializes the agent's session.
+	SessionInput *SessionInput `json:"sessionInput,omitempty"`
 }
 
 // UnmarshalJSON accepts camelCase and snake_case keys.
@@ -236,7 +236,7 @@ func (c *AgentRunConfig) UnmarshalJSON(b []byte) error {
 	var a struct {
 		AgentEngine         string               `json:"agentEngine"`
 		UserSimulatorConfig *UserSimulatorConfig `json:"userSimulatorConfig"`
-		SessionInput        map[string]any       `json:"sessionInput"`
+		SessionInput        *SessionInput        `json:"sessionInput"`
 		GeminiAgentConfig   *wireGeminiAgent     `json:"geminiAgentConfig"`
 	}
 	if err := lenientUnmarshal(b, &a); err != nil {
@@ -251,17 +251,48 @@ func (c *AgentRunConfig) UnmarshalJSON(b []byte) error {
 
 func (c AgentRunConfig) wire() map[string]any {
 	m := map[string]any{}
+	// Keys mirror _AgentRunConfig_to_vertex (camelCase); the user simulator
+	// and Gemini agent values pass through with snake_case keys (D15).
 	if c.SessionInput != nil {
-		m["session_input"] = c.SessionInput
+		m["sessionInput"] = c.SessionInput.wire()
 	}
 	if c.AgentEngine != "" {
-		m["agent_engine"] = c.AgentEngine
+		m["agentEngine"] = c.AgentEngine
 	}
 	if c.UserSimulator != nil {
-		m["user_simulator_config"] = c.UserSimulator.wire()
+		m["userSimulatorConfig"] = c.UserSimulator.wire()
 	}
 	if c.GeminiAgent != "" {
-		m["gemini_agent_config"] = map[string]any{"gemini_agent": c.GeminiAgent}
+		m["geminiAgentConfig"] = map[string]any{"gemini_agent": c.GeminiAgent}
+	}
+	return m
+}
+
+// SessionInput initializes the session an agent runs in during agent
+// evaluation.
+type SessionInput struct {
+	// UserID is the user ID of the session.
+	UserID string `json:"userId,omitempty"`
+	// State is the initial session state. It is sent as sessionState.
+	State map[string]string `json:"sessionState,omitempty"`
+}
+
+// UnmarshalJSON accepts camelCase and snake_case keys. State keys are kept
+// as sent.
+func (s *SessionInput) UnmarshalJSON(b []byte) error {
+	type alias SessionInput
+	return lenientUnmarshal(b, (*alias)(s))
+}
+
+// wire mirrors _SessionInput_to_vertex: user_id -> userId,
+// state -> sessionState.
+func (s SessionInput) wire() map[string]any {
+	m := map[string]any{}
+	if s.UserID != "" {
+		m["userId"] = s.UserID
+	}
+	if s.State != nil {
+		m["sessionState"] = s.State
 	}
 	return m
 }
