@@ -3,12 +3,14 @@ package evalsgo
 import "encoding/json"
 
 // DataSource is what an evaluation run evaluates: exactly one of an
-// evaluation set or a BigQuery request set. Build it with FromEvaluationSet
-// or FromBigQuery.
+// evaluation set, a BigQuery request set, or a Harbor dataset that
+// Runs.Create imports into a new evaluation set first. Build it with
+// FromEvaluationSet, FromBigQuery or FromHarborDataset.
 type DataSource struct {
 	evaluationSet string
 	bqURI         string
 	bq            *BigQueryColumns
+	harbor        *string
 }
 
 // BigQueryColumns describes a BigQuery request set.
@@ -38,6 +40,26 @@ func FromEvaluationSet(name string) DataSource { return DataSource{evaluationSet
 // FromBigQuery evaluates a BigQuery table, e.g. "bq://project.dataset.table".
 func FromBigQuery(uri string, cols BigQueryColumns) DataSource {
 	return DataSource{bqURI: uri, bq: &cols}
+}
+
+// FromHarborDataset evaluates a Harbor dataset, the Cloud Storage folder
+// gcsURI (e.g. "gs://bucket/datasets/swe-tasks"). The service reads Harbor
+// tasks only from an evaluation set, so Runs.Create first imports the dataset
+// into a new evaluation set named after the folder (encrypted with
+// WithEncryptionKey, if given), waits until the import is done (at most 30
+// minutes), and runs on that set. If the import fails, no run is created. To
+// run on the imported tasks again, pass the returned run's
+// DataSource.EvaluationSet() to FromEvaluationSet.
+func FromHarborDataset(gcsURI string) DataSource { return DataSource{harbor: &gcsURI} }
+
+// HarborDataset returns the Cloud Storage folder of the Harbor dataset, if
+// the source is a Harbor dataset. Runs never report this source: a created
+// run's DataSource is the imported evaluation set.
+func (d DataSource) HarborDataset() (string, bool) {
+	if d.harbor == nil {
+		return "", false
+	}
+	return *d.harbor, true
 }
 
 // EvaluationSet returns the evaluation set resource name, if the source is
@@ -86,7 +108,7 @@ func (d DataSource) wire(op string) (map[string]any, error) {
 		}
 		return map[string]any{"bigquery_request_set": m}, nil
 	}
-	return nil, invalid(op, "data", "a DataSource from FromEvaluationSet or FromBigQuery is required")
+	return nil, invalid(op, "data", "a DataSource from FromEvaluationSet, FromBigQuery or FromHarborDataset is required")
 }
 
 // UnmarshalJSON reads the server form of a data source.

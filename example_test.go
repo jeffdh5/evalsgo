@@ -1202,6 +1202,33 @@ func ExampleFromEvaluationSet() {
 	// Output: map[evaluation_set:projects/my-project/locations/us-central1/evaluationSets/111]
 }
 
+func ExampleFromHarborDataset() {
+	ctx, f, c := demo()
+	defer f.Close()
+	run, err := c.Runs.Create(ctx, evalsgo.FromHarborDataset("gs://bucket/datasets/swe-tasks"), "gs://b/out", nil,
+		evalsgo.WithInferenceConfig("coding-agent", evalsgo.InferenceConfig{HarborRun: &evalsgo.HarborRunConfig{
+			CodingAgent: &evalsgo.HarborCodingAgent{Agent: "antigravity-cli", Model: "gemini-3.8-flash"}}}),
+		evalsgo.WithServiceAccount("eval-runner@my-project.iam.gserviceaccount.com"),
+		evalsgo.WithExperiment("exp-1"))
+	check(err)
+	for _, r := range f.requests() {
+		fmt.Println(r.Method, r.Path)
+	}
+	fmt.Println(f.last().Body["dataSource"])
+	_ = run // run.DataSource.EvaluationSet() names the set to reuse
+	// Output:
+	// POST evaluationSets:import
+	// GET evaluationSets/333/operations/imp-1
+	// POST evaluationRuns
+	// map[evaluation_set:projects/my-project/locations/us-central1/evaluationSets/333]
+}
+
+func ExampleDataSource_HarborDataset() {
+	uri, ok := evalsgo.FromHarborDataset("gs://bucket/datasets/swe-tasks").HarborDataset()
+	fmt.Println(uri, ok)
+	// Output: gs://bucket/datasets/swe-tasks true
+}
+
 func ExampleFromBigQuery() {
 	ctx, f, c := demo()
 	defer f.Close()

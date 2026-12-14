@@ -11,11 +11,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"evalsgo"
 
@@ -945,6 +947,229 @@ func TestRunsCreateHarborAgentModelNoProject(t *testing.T) {
 	}
 	if n := len(f.requests()); n != 0 {
 		t.Errorf("sent %d requests", n)
+	}
+}
+
+// --- Harbor dataset data source (sync 39cecd9c2) ---------------------------------
+
+const (
+	harborDataset = "gs://bucket/datasets/swe-tasks"
+	importOpPath  = "evaluationSets/333/operations/imp-1"
+	importedSet   = res + "evaluationSets/333"
+)
+
+func createFromHarbor(ctx context.Context, c *evalsgo.Client, uri string, opts ...evalsgo.Option) (*evalsgo.EvaluationRun, error) {
+	opts = append([]evalsgo.Option{
+		evalsgo.WithInferenceConfig("coding-agent", harborConfig("gemini-model")),
+		evalsgo.WithServiceAccount(harborSA), evalsgo.WithExperiment(harborExp),
+	}, opts...)
+	return c.Runs.Create(ctx, evalsgo.FromHarborDataset(uri), "gs://bucket/output", nil, opts...)
+}
+
+func requestBody(t *testing.T, f *fake, method, path string) map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, r := range f.requests() {
+		if r.Method == method && r.Path == path {
+			out = append(out, r.Body)
+		}
+	}
+	if len(out) != 1 {
+		t.Fatalf("%d requests to %s %s, want 1", len(out), method, path)
+	}
+	return out[0]
+}
+
+func requestPaths(f *fake) []string {
+	var out []string
+	for _, r := range f.requests() {
+		out = append(out, r.Method+" "+r.Path)
+	}
+	return out
+}
+
+func TestRunsCreateHarborDatasetImportsIntoSetNamedAfterFolder(t *testing.T) {
+	// test_create_evaluation_run_imports_harbor_dataset_into_set_named_after_folder
+	for _, uri := range []string{harborDataset, harborDataset + "/"} {
+		ctx, f, c := setup(t)
+		if _, err := createFromHarbor(ctx, c, uri); err != nil {
+			t.Fatal(err)
+		}
+		wantBody(t, requestBody(t, f, "POST", "evaluationSets:import"), `{
+			"evaluationSet":{"display_name":"swe-tasks"},
+			"harborDataset":{"gcs_uri":"`+uri+`"}}`)
+	}
+}
+
+func TestRunsCreateHarborDatasetEncryption(t *testing.T) {
+	// test_create_evaluation_run_imports_harbor_dataset_with_encryption_spec
+	ctx, f, c := setup(t)
+	if _, err := createFromHarbor(ctx, c, harborDataset, evalsgo.WithEncryptionKey(kms)); err != nil {
+		t.Fatal(err)
+	}
+	wantBody(t, requestBody(t, f, "POST", "evaluationSets:import")["evaluationSet"].(map[string]any),
+		`{"display_name":"swe-tasks","encryption_spec":{"kms_key_name":"`+kms+`"}}`)
+	wantBody(t, requestBody(t, f, "POST", "evaluationRuns")["encryptionSpec"].(map[string]any),
+		`{"kms_key_name":"`+kms+`"}`)
+}
+
+func TestRunsCreateHarborDatasetWaitsAndRunsOnImportedSet(t *testing.T) {
+	// test_create_evaluation_run_waits_for_import_before_creating_run +
+	// ..._runs_on_imported_evaluation_set
+	ctx, f, c := setup(t)
+	if _, err := createFromHarbor(ctx, c, harborDataset); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"POST evaluationSets:import", "GET " + importOpPath, "POST evaluationRuns"}
+	if got := requestPaths(f); !reflect.DeepEqual(got, want) {
+		t.Errorf("requests = %v, want %v", got, want)
+	}
+	wantBody(t, requestBody(t, f, "POST", "evaluationRuns")["dataSource"].(map[string]any),
+		`{"evaluation_set":"`+importedSet+`"}`)
+}
+
+func TestRunsCreateHarborDatasetPollsUntilDone(t *testing.T) {
+	// test_create_evaluation_run_polls_import_until_done
+	defer evalsgo.SetPollInterval(time.Millisecond)()
+	ctx, f, c := setup(t)
+	f.queue["GET "+importOpPath] = []string{`{"name":"` + res + importOpPath + `"}`}
+	if _, err := createFromHarbor(ctx, c, harborDataset); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"POST evaluationSets:import", "GET " + importOpPath, "GET " + importOpPath, "POST evaluationRuns"}
+	if got := requestPaths(f); !reflect.DeepEqual(got, want) {
+		t.Errorf("requests = %v, want %v", got, want)
+	}
+}
+
+func TestRunsCreateHarborDatasetImportFails(t *testing.T) {
+	for name, tc := range map[string]struct{ op, want string }{
+		// test_create_evaluation_run_does_not_create_run_if_import_fails
+		"failed": {`{"name":"` + res + importOpPath + `","done":true,"error":{"code":3,"message":"dataset.toml was not found"}}`, "dataset.toml was not found"},
+		// test_create_evaluation_run_raises_if_import_has_no_evaluation_set
+		"no set": {`{"name":"` + res + importOpPath + `","done":true}`, "returned no evaluation set"},
+	} {
+		ctx, f, c := setup(t)
+		f.override["GET "+importOpPath] = tc.op
+		_, err := createFromHarbor(ctx, c, harborDataset)
+		var e *evalsgo.Error
+		if !errors.As(err, &e) || e.Field != "data" || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+		for _, p := range requestPaths(f) {
+			if p == "POST evaluationRuns" || p == "POST evaluationExperiments" {
+				t.Errorf("%s: sent %s after a failed import", name, p)
+			}
+		}
+	}
+}
+
+func TestRunsCreateHarborDatasetLogsFailedItems(t *testing.T) {
+	// test_create_evaluation_run_logs_items_that_failed_to_import
+	var buf strings.Builder
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(old)
+	ctx, f, c := setup(t)
+	f.override["GET "+importOpPath] = `{"name":"` + res + importOpPath + `","done":true,
+		"metadata":{"importedItemCount":"1","failedItemCount":"1","partialFailures":[{"code":3,"message":"task-2 has no task.toml"}]},
+		"response":{"evaluationSet":"` + importedSet + `"}}`
+	if _, err := createFromHarbor(ctx, c, harborDataset); err != nil {
+		t.Fatal(err)
+	}
+	if out := buf.String(); !strings.Contains(out, "level=WARN") || !strings.Contains(out, "failedItemCount=1") || !strings.Contains(out, "task-2 has no task.toml") {
+		t.Errorf("log = %q", out)
+	}
+	wantBody(t, requestBody(t, f, "POST", "evaluationRuns")["dataSource"].(map[string]any),
+		`{"evaluation_set":"`+importedSet+`"}`)
+}
+
+func TestRunsCreateHarborDatasetRejectsBeforeImport(t *testing.T) {
+	ctx, f, c := setup(t)
+	// test_create_evaluation_run_harbor_dataset_without_gcs_uri_raises
+	if _, err := createFromHarbor(ctx, c, ""); err == nil || !strings.Contains(err.Error(), "gcs_uri must be set") {
+		t.Errorf("empty uri: err = %v", err)
+	}
+	// test_create_evaluation_run_invalid_harbor_config_raises_before_import
+	// (the no-project case is in TestRunsCreateHarborDatasetNoProject); the
+	// Go-only service-account check also runs first (D72).
+	if _, err := c.Runs.Create(ctx, evalsgo.FromHarborDataset(harborDataset), "gs://bucket/output", nil,
+		evalsgo.WithInferenceConfig("coding-agent", harborConfig("gemini-model")), evalsgo.WithExperiment(harborExp)); err == nil {
+		t.Error("missing service account: no error")
+	}
+	if n := len(f.requests()); n != 0 {
+		t.Errorf("sent %d requests", n)
+	}
+	// test_create_evaluation_run_rejects_harbor_dataset_with_another_source
+	// cannot be written: a DataSource holds one variant (D19).
+}
+
+func TestRunsCreateHarborDatasetNoProject(t *testing.T) {
+	// test_create_evaluation_run_invalid_harbor_config_raises_before_import
+	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
+	f := startFake()
+	defer f.Close()
+	ctx := context.Background()
+	c, err := evalsgo.NewClient(ctx, &genai.ClientConfig{
+		Backend: genai.BackendVertexAI, Location: "us-central1",
+		HTTPClient: f.Client(), HTTPOptions: genai.HTTPOptions{BaseURL: f.URL},
+	})
+	if err != nil {
+		t.Skipf("core needs a project: %v", err)
+	}
+	_, err = createFromHarbor(ctx, c, harborDataset)
+	if err == nil || !strings.Contains(err.Error(), "the client has no project") {
+		t.Errorf("err = %v", err)
+	}
+	if n := len(f.requests()); n != 0 {
+		t.Errorf("sent %d requests", n)
+	}
+}
+
+func TestRunsCreateHarborDatasetDoesNotSendRawToImport(t *testing.T) {
+	// test_create_evaluation_run_does_not_send_extra_body_to_import: the
+	// run's WithRaw hooks (Go's per-call body extras, D44/D46) reach only
+	// the run request.
+	ctx, f, c := setup(t)
+	if _, err := createFromHarbor(ctx, c, harborDataset, evalsgo.WithRaw(func(b map[string]any) {
+		b["labels"] = map[string]any{"team": "evals"}
+	})); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range f.requests() {
+		if _, ok := r.Body["labels"]; ok != (r.Path == "evaluationRuns") {
+			t.Errorf("%s %s: labels sent = %v", r.Method, r.Path, ok)
+		}
+	}
+}
+
+func TestRunsCreateHarborDatasetImportTimeout(t *testing.T) {
+	// _IMPORT_EVALUATION_SET_TIMEOUT_SECONDS: the wait is bounded.
+	defer evalsgo.SetPollInterval(time.Millisecond)()
+	defer evalsgo.SetHarborImportTimeout(20 * time.Millisecond)()
+	ctx, f, c := setup(t)
+	f.override["GET "+importOpPath] = `{"name":"` + res + importOpPath + `"}`
+	_, err := createFromHarbor(ctx, c, harborDataset)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v", err)
+	}
+	for _, p := range requestPaths(f) {
+		if p == "POST evaluationRuns" {
+			t.Error("run created after timeout")
+		}
+	}
+}
+
+func TestRunsCreateHarborDatasetCreatesExperimentAfterImport(t *testing.T) {
+	ctx, f, c := setup(t)
+	_, err := c.Runs.Create(ctx, evalsgo.FromHarborDataset(harborDataset), "gs://bucket/output", nil,
+		evalsgo.WithInferenceConfig("coding-agent", harborConfig("gemini-model")), evalsgo.WithServiceAccount(harborSA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"POST evaluationSets:import", "GET " + importOpPath, "POST evaluationExperiments", "POST evaluationRuns"}
+	if got := requestPaths(f); !reflect.DeepEqual(got, want) {
+		t.Errorf("requests = %v, want %v", got, want)
 	}
 }
 

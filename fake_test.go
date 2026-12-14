@@ -38,6 +38,9 @@ type fake struct {
 	reqs []recorded
 	// override lets a test replace the canned response for "METHOD path".
 	override map[string]string
+	// queue holds one-shot responses for "METHOD path", used in order
+	// before override and the canned response.
+	queue map[string][]string
 }
 
 func (f *fake) requests() []recorded {
@@ -55,7 +58,7 @@ func (f *fake) last() recorded {
 }
 
 func startFake() *fake {
-	f := &fake{override: map[string]string{}}
+	f := &fake{override: map[string]string{}, queue: map[string][]string{}}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		var body map[string]any
@@ -67,7 +70,12 @@ func startFake() *fake {
 		p = strings.TrimPrefix(p, "/v1beta1/")
 		f.mu.Lock()
 		f.reqs = append(f.reqs, recorded{Method: r.Method, Path: p, Query: r.URL.RawQuery, Body: body})
-		override, hasOverride := f.override[r.Method+" "+p]
+		key := r.Method + " " + p
+		override, hasOverride := f.override[key]
+		if q := f.queue[key]; len(q) > 0 {
+			override, hasOverride = q[0], true
+			f.queue[key] = q[1:]
+		}
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		if hasOverride {

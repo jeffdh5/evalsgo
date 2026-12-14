@@ -1,38 +1,50 @@
-# Sync notes: bcdfd1c46 (Support Harbor coding agents in create_evaluation_run)
+# Sync notes: 39cecd9c2 (Import a Harbor dataset in create_evaluation_run)
 
 ## Change summary (language-neutral)
-- Wire: the create-run request now carries a top-level `serviceAccount` string (previously only read from responses).
-- Behavior (create run), for each inference config that sets a Harbor run config, on a copy of the config (the caller's config is unchanged and can be reused with another destination):
-  - the coding agent's model is expanded to a full resource name with the client's project and the `global` location when it is `publishers/{p}/models/{m}`, `{google|anthropic}/{m}`, or a bare ID starting with `gemini-` / `claude-`; full (`projects/...`) and unrecognized names are sent unchanged; a short name with no client project is an error before sending;
-  - a missing agent model config is sent as an empty object;
-  - a missing Harbor output config is filled with the run's destination prefix;
-  - the default prompt-template lookup (fetching the evaluation set and its first item) is skipped.
-- Defaults: the metrics list is optional (an inference-only run, e.g. a coding agent on Harbor tasks); none means an empty list. The service still requires metrics for a BigQuery source.
-- Docs: the service account is required when any inference config sets a Harbor run; the agent model config should set a thinking level if the model accepts one.
+- Types: the evaluation-run data source gains a third variant, a Harbor dataset (a Cloud Storage folder URI). It is client-side only: it is never sent to the service, and it must not be combined with the other two variants. The Harbor dataset type itself is unchanged (moved within the type module).
+- Behavior (create run) when the data source is a Harbor dataset:
+  - the folder URI must be non-empty, else an error before any request;
+  - Harbor inference configs are validated (agent-model expansion etc.) before any request;
+  - the SDK imports the dataset into a new evaluation set whose display name is the last folder segment (trailing slashes ignored) and whose encryption spec is the run's;
+  - it polls the import operation every 5 s, for at most 30 minutes;
+  - a failed operation, or one that finishes without an evaluation set, is an error and no run is created;
+  - partially failed items are logged as a warning and the run proceeds;
+  - the run is created on the imported set (`dataSource.evaluation_set`).
+- Wire: import body `{"evaluationSet":{"display_name":<folder>[,"encryption_spec":{"kms_key_name":…}]},"harborDataset":{"gcs_uri":<uri>}}`; then `GET <operation name>` until done; then the usual create-run request. Per-call HTTP options are forwarded to the import and polls, but per-call body extras are not.
+- Defaults: poll interval 5 s; import timeout 30 min.
 
 ## What it means for Go
-- `serviceAccount`: already sent by `WithServiceAccount` (D69). No code change; ledger note added (S19 resolved upstream).
-- Optional metrics: `Runs.Create` already takes `metrics []Metric` that may be nil and sends `metrics: []`. Doc-only change.
-- Harbor defaults: ported into `Runs.Create` (D71). Removed D69's pre-send `OutputURIPrefix` check, which the new default makes moot.
-- Service-account pre-send check kept (D72), although the reference still does not check it.
+- New `DataSource` variant `FromHarborDataset(gcsURI)` + accessor `HarborDataset()` (D73); exclusivity is type-level.
+- `Runs.Create` imports, waits and swaps the data source after all argument checks, before experiment auto-creation and prompt-template lookup (D74); 30-min cap on the wait (D75); partial failures via `slog.Warn` (D76); WithRaw hooks not applied to the import (D77; no per-call HTTP options in Go, D44).
 
 ## Files changed
-- runs.go: `resolveHarbor`, `normalizeHarborAgentModel`; Harbor configs skip prompt-template lookup; `validateHarbor` only checks the service account; Create doc.
-- run_types.go: doc comments on `InferenceConfig.HarborRun`, `HarborRunConfig.OutputURIPrefix`, `HarborCodingAgent.Model`, `HarborCodingAgent.ModelConfig`.
-- options.go: `WithoutValidation` doc (no more output-folder check).
-- wire_test.go: tests below; `TestRunsCreateHarborRequirements` case "no output folder" replaced (it now succeeds by default).
-- DECISIONS.md, API.md, UPSTREAM.md, SYNC_NOTES.md.
+- run_types.go: `DataSource.harbor`, `FromHarborDataset`, `DataSource.HarborDataset`, doc + error text.
+- runs.go: Harbor branch in `Create` (inference loop split into resolve / import / prompt-template lookup), `importHarborDataset`, `harborFolderName`, `failedItemCount`, `harborImportTimeout`; Create doc.
+- export_test.go (new, test-only): `SetPollInterval`, `SetHarborImportTimeout`.
+- fake_test.go: one-shot response `queue` per "METHOD path".
+- wire_test.go, example_test.go: tests below.
+- DECISIONS.md, API.md, INVENTORY.md, UPSTREAM.md, SYNC_NOTES.md.
 
-## Tests added (oracle: TestCreateEvaluationRunHarbor in test_evals.py)
-- TestRunsCreateHarborDefaults: dest used as output, empty model config, service account sent, nil metrics sends none, no evaluation-set fetch (only POST evaluationRuns), set values kept.
-- TestRunsCreateHarborReusedConfigUsesNewDest: reuse with a second dest; caller config unchanged.
-- TestRunsCreateHarborAgentModel: 5 expanded + 3 unchanged names (the reference's two parametrized tables).
-- TestRunsCreateHarborAgentModelNoProject: short name without project errors before sending.
+## Tests added (oracle: TestCreateEvaluationRunFromHarborDataset in test_evals.py)
+- TestRunsCreateHarborDatasetImportsIntoSetNamedAfterFolder (with/without trailing slash)
+- TestRunsCreateHarborDatasetEncryption
+- TestRunsCreateHarborDatasetWaitsAndRunsOnImportedSet
+- TestRunsCreateHarborDatasetPollsUntilDone
+- TestRunsCreateHarborDatasetImportFails (failed op; done without set)
+- TestRunsCreateHarborDatasetLogsFailedItems
+- TestRunsCreateHarborDatasetRejectsBeforeImport (empty URI; missing service account)
+- TestRunsCreateHarborDatasetNoProject
+- TestRunsCreateHarborDatasetDoesNotSendRawToImport
+- TestRunsCreateHarborDatasetImportTimeout (Go-side pin of the 30-min cap)
+- TestRunsCreateHarborDatasetCreatesExperimentAfterImport
+- ExampleFromHarborDataset, ExampleDataSource_HarborDataset
 
 ## New ledger entries
-- D71 (Harbor defaults in Runs.Create, behavior, high), D72 (keep service-account pre-send check, behavior, med), S20; notes on D69 and S19.
+- D73 (public-api, med, needs-human), D74 (behavior, high), D75 (behavior, med), D76 (behavior, low, needs-human), D77 (behavior, high), S21; notes on D19 and D50 (example list).
 
 ## Skipped
-- Async create mirror (D16: no AsyncEvals in Go); its test is covered by the sync tests.
-- Replay test `test_create_eval_run_with_harbor_run_config` (needs a live autopush backend); its assertions are covered by the unit-level tests above.
-- `managed-agent metrics or []`: Go already handles nil metrics.
+- `rejects_harbor_dataset_with_another_source`: unrepresentable in Go (one variant per DataSource).
+- `forwards_http_options_to_import` / `without_http_options_sends_none`: Go has no per-call HTTP options (D44); client-level options apply to every request.
+- Async mirror tests (D16: no AsyncEvals in Go).
+- Replay test `test_create_eval_run_with_harbor_dataset` (needs a live backend); covered by the unit tests above.
+- Info-level "Imported Harbor dataset" log (D76).

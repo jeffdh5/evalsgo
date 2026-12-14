@@ -44,7 +44,7 @@
 ## Evaluation runs
 - `(*Runs).Create(ctx, data DataSource, dest string, metrics []Metric, opts...) (*EvaluationRun, error)` — R1, R2, D18, D30–D34
 - `(*Runs).Get(ctx, name, opts...) (*EvaluationRun, error)` — D11, D36
-- `DataSource`; `FromEvaluationSet(name)`, `FromBigQuery(uri, BigQueryColumns)`; `EvaluationSet() (string, bool)`, `BigQuery() (string, BigQueryColumns, bool)` — R4, R12, D19
+- `DataSource`; `FromEvaluationSet(name)`, `FromBigQuery(uri, BigQueryColumns)`, `FromHarborDataset(gcsURI)`; `EvaluationSet() (string, bool)`, `BigQuery() (string, BigQueryColumns, bool)`, `HarborDataset() (string, bool)` — R4, R12, D19, D73 (Runs.Create imports a Harbor dataset into a new set first and waits: D74–D77)
 - `BigQueryColumns`, `Sampling`
 - `PromptTemplate`; `InlineTemplate(t)`, `TemplateFromGCS(uri)`; `Inline()`, `GCSURI()` — R4, R12, D20
 - `InferenceConfig`, `AgentRunConfig`, `UserSimulatorConfig`, `AgentInfo`, `AgentConfig` — D48

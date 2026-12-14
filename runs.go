@@ -2,10 +2,14 @@ package evalsgo
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // Runs manages evaluation runs.
@@ -41,6 +45,10 @@ const defaultCandidate = "candidate-1"
 // CodingAgent.Model (e.g. "gemini-3.8-flash") with the client's project and
 // the global location, sends an empty ModelConfig when it is nil, and uses
 // dest when OutputURIPrefix is empty; the caller's config is not changed.
+//
+// With FromHarborDataset, Create first imports the dataset into a new
+// evaluation set and waits for it (see FromHarborDataset); every argument
+// check above runs before the import.
 func (r *Runs) Create(ctx context.Context, data DataSource, dest string, metrics []Metric, opts ...Option) (*EvaluationRun, error) {
 	const op = opRunsCreate
 	cc, err := collect(op, opts)
@@ -56,8 +64,14 @@ func (r *Runs) Create(ctx context.Context, data DataSource, dest string, metrics
 	if dest == "" {
 		return nil, invalid(op, "dest", "destination prefix cannot be empty")
 	}
-	dataWire, err := data.wire(op)
-	if err != nil {
+	harborURI, isHarbor := data.HarborDataset()
+	var dataWire map[string]any
+	if isHarbor {
+		// Mirrors _evaluation_set_for_harbor_dataset; the source is never sent.
+		if harborURI == "" {
+			return nil, invalid(op, "data", "the Harbor dataset gcs_uri must be set")
+		}
+	} else if dataWire, err = data.wire(op); err != nil {
 		return nil, err
 	}
 	if !cc.noValidate {
@@ -158,18 +172,34 @@ func (r *Runs) Create(ctx context.Context, data DataSource, dest string, metrics
 			cfg.Model = m
 		}
 		if cfg.HarborRun != nil {
-			// Harbor tasks have no prompt, so no default template lookup.
 			h, err := resolveHarbor(op, k, *cfg.HarborRun, dest, project)
 			if err != nil {
 				return nil, err
 			}
 			cfg.HarborRun = h
-		} else if cfg.PromptTemplate.isZero() {
-			if set, ok := data.EvaluationSet(); ok && r.c.firstItemHasPromptData(ctx, set) {
-				cfg.PromptTemplate = InlineTemplate("{prompt}")
-			}
 		}
 		inference[k] = cfg
+	}
+
+	// A Harbor dataset is imported only after every check above passed, so a
+	// config error does not leave an evaluation set behind.
+	if isHarbor {
+		set, err := r.importHarborDataset(ctx, op, harborURI, cc.encryptionKey)
+		if err != nil {
+			return nil, err
+		}
+		data = FromEvaluationSet(set)
+		dataWire = map[string]any{"evaluation_set": set}
+	}
+	for _, k := range order {
+		cfg := inference[k]
+		// Harbor tasks have no prompt, so no default template lookup.
+		if cfg.HarborRun == nil && cfg.PromptTemplate.isZero() {
+			if set, ok := data.EvaluationSet(); ok && r.c.firstItemHasPromptData(ctx, set) {
+				cfg.PromptTemplate = InlineTemplate("{prompt}")
+				inference[k] = cfg
+			}
+		}
 	}
 
 	labels := cc.labels
@@ -401,6 +431,74 @@ func normalizeHarborAgentModel(op, field, model, project string) (string, error)
 		return "", invalid(op, field, "cannot expand agent model %q to a full model name because the client has no project; set the project on the client, or pass a full name: projects/{project}/locations/{location}/publishers/{publisher}/models/{model}", model)
 	}
 	return "projects/" + project + "/locations/global/" + path, nil
+}
+
+// harborImportTimeout bounds the wait for a Harbor dataset import in
+// Runs.Create, as the reference does (30 minutes).
+var harborImportTimeout = 30 * time.Minute
+
+// importHarborDataset mirrors the Harbor branch of create_evaluation_run:
+// it imports the dataset folder gcsURI into a new evaluation set named after
+// the folder (with the run's encryption key), waits until the import is
+// done, and returns the set's resource name. WithRaw hooks of the run are
+// not applied to the import or its polls (the reference drops extra_body
+// there too). Items that failed to import are logged as a warning, like the
+// reference; the run then uses the tasks that were imported.
+func (r *Runs) importHarborDataset(ctx context.Context, op, gcsURI, kmsKey string) (string, error) {
+	set := map[string]any{"display_name": harborFolderName(gcsURI)}
+	if kmsKey != "" {
+		set["encryption_spec"] = map[string]any{"kms_key_name": kmsKey}
+	}
+	body := map[string]any{
+		"evaluationSet": set,
+		"harborDataset": map[string]any{"gcs_uri": gcsURI},
+	}
+	resp, err := r.c.send(ctx, op, http.MethodPost, "evaluationSets:import", body, nil, nil)
+	if err != nil {
+		return "", err
+	}
+	o, err := newOperation(r.c, op, resp)
+	if err != nil {
+		return "", err
+	}
+	wctx, cancel := context.WithTimeout(ctx, harborImportTimeout)
+	defer cancel()
+	if _, err := o.Wait(wctx); err != nil {
+		var e *Error
+		if errors.As(err, &e) && e.Status != nil {
+			e.Field, e.Msg = "data", fmt.Sprintf("Harbor dataset import %s: ", o.Name)
+		}
+		return "", err
+	}
+	name, ok := o.ImportedSet()
+	if !ok {
+		return "", invalid(op, "data", "the Harbor dataset import %s completed but returned no evaluation set", o.Name)
+	}
+	if n := failedItemCount(o.Metadata); n > 0 {
+		slog.Warn("evalsgo: some Harbor tasks failed to import; the run uses the imported ones",
+			"failedItemCount", n, "evaluationSet", name, "partialFailures", o.Metadata["partialFailures"])
+	}
+	return name, nil
+}
+
+// harborFolderName is the last path segment of a dataset folder, ignoring
+// trailing slashes ("gs://b/datasets/swe-tasks/" → "swe-tasks").
+func harborFolderName(gcsURI string) string {
+	s := strings.TrimRight(gcsURI, "/")
+	return s[strings.LastIndex(s, "/")+1:]
+}
+
+// failedItemCount reads the import metadata's failedItemCount, which the
+// service sends as an int64 string.
+func failedItemCount(md map[string]any) int64 {
+	switch v := md["failedItemCount"].(type) {
+	case string:
+		n, _ := strconv.ParseInt(v, 10, 64)
+		return n
+	case float64:
+		return int64(v)
+	}
+	return 0
 }
 
 // firstItemHasPromptData mirrors _get_default_prompt_template: errors are

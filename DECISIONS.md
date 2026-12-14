@@ -26,9 +26,11 @@ Format per the go-sdk-taste skill (v2). A human edits `status: agent` to
 - **D62** Typed import result is an `Operation.ImportedSet() (string, bool)` accessor; `Response` stays an untyped map (revisits D8, sync 5f33314b8).
 - **D64** `AgentRunConfig.SessionInput` changes from a wire map to a typed `*SessionInput{UserID, State}` (breaking field type, sync 41d1c1610).
 - **D68** Harbor run config is typed (`InferenceConfig.HarborRun *HarborRunConfig`), not Raw-only; revises D49 for this field (sync b9fe3278f).
+- **D73** Harbor dataset as a run data source is a fourth `DataSource` constructor `FromHarborDataset(gcsURI)`; Runs.Create imports and waits (sync 39cecd9c2).
+- **D76** Partially failed Harbor imports are reported with `slog.Warn` on the default logger (first logging in the package) (sync 39cecd9c2).
 - **D69** New `WithServiceAccount` option on Runs.Create (the reference now sends `service_account` too, bcdfd1c46); Harbor service account checked before sending (sync b9fe3278f; output-folder check removed by D71).
 
-Total decisions: 72 (D1–D72), plus 20 surprises (S1–S20).
+Total decisions: 77 (D1–D77), plus 21 surprises (S1–S21).
 
 ---
 
@@ -71,7 +73,7 @@ Total decisions: 72 (D1–D72), plus 20 surprises (S1–S20).
 
 ### D50: Example coverage (R18)
 - options: A) Example for every exported identifier B) also for interface methods
-- pick: A — 165 runnable examples cover every exported type, func, method, var and the catalog const group; the 12 `UnmarshalJSON` methods (json.Unmarshaler plumbing) have none
+- pick: A — 165 runnable examples at slice 1 (39cecd9c2 adds ExampleFromHarborDataset, ExampleDataSource_HarborDataset) cover every exported type, func, method, var and the catalog const group; the 12 `UnmarshalJSON` methods (json.Unmarshaler plumbing) have none
 - confidence: high
 - blast radius: internal
 - status: agent
@@ -146,6 +148,7 @@ Total decisions: 72 (D1–D72), plus 20 surprises (S1–S20).
 ### D19: Evaluation run data source
 - options: A) `FromEvaluationSet` / `FromBigQuery` constructors + `(value, ok)` accessors, also used to decode responses B) struct with two optional fields
 - pick: A; zero DataSource is rejected before sending
+- note (39cecd9c2): third variant `FromHarborDataset` added, see D73.
 - confidence: high
 - blast radius: public-api
 - status: agent
@@ -571,6 +574,43 @@ Total decisions: 72 (D1–D72), plus 20 surprises (S1–S20).
 - blast radius: behavior
 - status: agent
 
+## P. Sync 39cecd9c2 (import a Harbor dataset in create_evaluation_run)
+
+### D73: Shape of the Harbor dataset run source
+- options: A) fourth `DataSource` constructor `FromHarborDataset(gcsURI)` + `HarborDataset() (string, bool)` accessor; Runs.Create imports it into a new set, waits, and runs on that set B) separate `Runs.CreateFromHarbor(ctx, gcsURI, dest, metrics, opts...)` C) port nothing: callers chain `Sets.ImportHarbor` + `Wait` + `FromEvaluationSet`
+- pick: A — why: the reference models it as a third variant of EvaluationRunDataSource (R4, D19 precedent), so "Set only one of evaluation_set, bigquery_request_set, harbor_dataset" becomes type-level and needs no runtime check; B duplicates every Create option; C drops reference business logic (the hidden import + wait is the feature, like D33). The variant is never sent; the run's returned DataSource is the imported set. An empty `gcsURI` is rejected before sending (reference: "`harbor_dataset.gcs_uri` must be set"; D60 precedent). The set is named after the last folder segment (trailing slashes ignored) and uses WithEncryptionKey, as in the reference.
+- confidence: med
+- blast radius: public-api
+- status: agent — needs-human
+
+### D74: What runs before the import
+- options: A) every Go argument check of Runs.Create (exclusive pairs, dest, metrics, loss configs, model names, Harbor defaults/agent model, service account D72) runs before the import; experiment auto-creation (D33) and the default prompt-template lookup (D32, on the imported set for non-Harbor configs) run after it, as in the reference B) mirror the reference's exact order (only Harbor configs and managed-agent metrics are checked before the import; metric/loss/model errors come after it)
+- pick: A — why: the reference comment states the intent ("Raise config errors before the import creates an evaluation set"); checking more before is strictly fewer orphaned sets and changes no successful request sequence (oracle: import → poll → run). Import failure or an import without a result set returns an `*Error` (Field `data`, Status set for a failed operation) and creates neither experiment nor run.
+- confidence: high
+- blast radius: behavior
+- status: agent
+
+### D75: Bounding the import wait
+- options: A) wait with the shared 5 s poll interval (D54) under a 30-minute deadline derived from the caller's ctx (reference `_IMPORT_EVALUATION_SET_TIMEOUT_SECONDS`); a timeout is an `*Error` wrapping `context.DeadlineExceeded` B) caller's ctx only, no cap (as `Operation.Wait`, D54) C) `WithImportTimeout` option
+- pick: A — why: the cap is a reference default inside a hidden "SDK does it for you" step (skill: never invent or drop business logic), and the caller's ctx still wins when shorter; C adds API the reference does not have. As in the reference, a timed-out import keeps running server-side and may still create a set.
+- confidence: med
+- blast radius: behavior
+- status: agent
+
+### D76: Reporting items that failed to import
+- options: A) `slog.Warn` on `slog.Default()` with failedItemCount, the set and partialFailures, then run on the imported tasks (reference: `logger.warning`) B) silent (precedent D32/S14: the reference's logged warnings were dropped) C) expose the import operation on the returned run (new public field)
+- pick: A — why: a run silently evaluating fewer tasks than the dataset has is easy to miss, and the reference surfaces it; slog is stdlib and callers control it via `slog.SetDefault`. This is the package's first log line; B is the conservative alternative if libraries logging is unwanted. The reference's info-level "Imported Harbor dataset ..." message is not ported (Python's default level hides it).
+- confidence: low
+- blast radius: behavior
+- status: agent — needs-human
+
+### D77: Per-call HTTP options and body extras on the import requests
+- options: A) nothing to forward: Go has no per-call HTTP options (D44), client-level HTTPOptions apply to all three requests already; the run's WithRaw hooks are applied only to the run request, never to the import or its polls B) also apply WithRaw hooks to the import body
+- pick: A — why: oracle `test_create_evaluation_run_does_not_send_extra_body_to_import` (extra_body holds CreateEvaluationRun fields, so the import must not get it); WithRaw is Go's per-call body escape hatch (D46), the same role. The import body is built internally, so WithoutValidation does not affect it.
+- confidence: high
+- blast radius: behavior
+- status: agent
+
 ## Surprises (reference behavior worth a look)
 
 - **S1** `_CustomCodeExecutionSpec_to_vertex` maps `remote_custom_function` to the snake key `evaluation_function` while `evaluation_function` becomes `evaluationFunction`. Mirrored.
@@ -593,3 +633,4 @@ Total decisions: 72 (D1–D72), plus 20 surprises (S1–S20).
 - **S18** (b552013dc) The reference's eval retry set (408, 409, 429, 499, 500, 502, 503, 504, 529) differs from core's default HTTP retry set (408, 429, 500, 502, 503, 504, 529): 409 Aborted and 499 Cancelled are retried only by the eval helpers. Irrelevant in-slice (D67), but worth knowing if client-side evaluate is ever ported.
 - **S20** (bcdfd1c46) Harbor agent-model expansion always uses the `global` location, not the client location (all supported models serve from `global`), and it accepts names the inference-model expansion (D31) would reject; unrecognized names go out unchanged. `metrics` became optional, but the service still requires metrics for a BigQuery source, which neither SDK checks.
 - **S19** (b9fe3278f; the service-account half was fixed upstream in bcdfd1c46) The docs require `service_account` on any run whose inference config sets `harbor_run_config`, but the reference's create-run request converter (and `create_evaluation_run` signature) has no `service_account`: it is read from responses only. Through the reference SDK a Harbor run can only be created by bypassing the converter. Go adds `WithServiceAccount` (D69). Also, `harbor_run_config` is copied as is, so its nested keys go out snake_case (D15) and the response side needed a special strip of unknown keys inside the `inference_configs` dict values; Go's decoder ignores unknown fields natively.
+- **S21** (39cecd9c2) In the reference only Harbor configs and managed-agent metrics are checked before the Harbor import; metric resolution, loss-config candidate inference, inference-model normalization and experiment auto-creation all happen after it, so their errors leave an orphaned evaluation set (Go checks first, D74). The "Set only one of" check exists only in the Harbor branch: `evaluation_set` + `bigquery_request_set` together is still not checked client-side. `failedItemCount` arrives as an int64 string and is parsed with `int(...)`.

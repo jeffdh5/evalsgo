@@ -49,8 +49,10 @@ Gemini Enterprise Agent Platform mode"). Paths are relative to
 
 ## Request types and unions (oneOf)
 
-- EvaluationRunDataSource: `evaluation_set` | `bigquery_request_set` (+ SDK-only
-  EvaluationDataset input, converted via pandas + GCS upload).
+- EvaluationRunDataSource: `evaluation_set` | `bigquery_request_set` | `harbor_dataset`
+  (39cecd9c2: SDK-only, never sent; create_evaluation_run imports it into a new
+  set, waits up to 30 min, and runs on that set) (+ SDK-only EvaluationDataset
+  input, converted via pandas + GCS upload).
 - EvaluationRunPromptTemplate: `prompt_template` | `gcs_uri` ("Only one ... If
   both are provided, an error will be raised").
 - Import source: `gcs_source` | `inline_source` | `cloud_trace_source` | `harbor_dataset` (bbeab40a5)
