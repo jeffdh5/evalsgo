@@ -1,7 +1,7 @@
 # Upstream reference
 
 - Repository: googleapis/python-aiplatform (`client.evals`, Agent Platform SDK)
-- Reference commit: `41d1c1610af537e1540e10a173e22f90a26c00e8` (synced from `10e9927` via bbeab40a5: Harbor import source + import mode; 5f33314b8: get import operation by name + typed import result; 41d1c1610: session input sent as session_state, agentRunConfig keys camelCase)
+- Reference commit: `0baa7b2d307a17f360f34323ed9453db7ce784fd` (synced from `10e9927` via bbeab40a5: Harbor import source + import mode; 5f33314b8: get import operation by name + typed import result; 41d1c1610: session input sent as session_state, agentRunConfig keys camelCase; 0baa7b2d3: FINAL_RESPONSE_QUALITY defaults to final_response_quality_v2)
 - Ported slice: slice 1 (see INVENTORY.md for the exact list)
 - Files read: `evals.py`, `types/evals.py`, `types/common.py`, `_evals_common.py`,
   `_evals_constant.py`, `_evals_utils.py`, `_evals_metric_loaders.py`,

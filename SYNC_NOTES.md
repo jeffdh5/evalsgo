@@ -1,34 +1,30 @@
-# Sync notes: 41d1c1610 (from 5f33314b8)
+# Sync notes: 0baa7b2d3 (from 41d1c1610)
 
 ## Change summary (language-neutral)
-- Wire fix in "create evaluation run": the agent run config inside each inference config is now converted field by field instead of being sent as-is.
-  - Its keys go out camelCase: `agentEngine`, `userSimulatorConfig`, `geminiAgentConfig`, `sessionInput` (previously snake_case).
-  - Nested values of the user simulator and the Gemini agent config are still passed through unchanged (snake_case inside, e.g. `max_turn`, `gemini_agent`).
-  - Session input: the user ID goes out as `userId`; the session state (string→string map) goes out as `sessionState` (previously `state`, which is not the API field name). The local-only app name is no longer sent.
-- Response side: an agent run config read back from the server maps `sessionInput.userId` → user ID and `sessionInput.sessionState` → session state.
-- Types: the session input type moved (no field changes); the dict form of the agent run config now types its session input as the dict form. No new defaults, no new client-side checks.
-- Reference tests (oracle): an inference config with an agent engine + session input (user, state, app name) serializes to `{"agentEngine": ..., "sessionInput": {"userId": "user1", "sessionState": {"key": "value"}}}` with no app name; the reverse decodes user and state; the auto-built agent run config in create-run uses `agentEngine` / `geminiAgentConfig` keys.
+- Default change in the predefined metric catalog: the "final response quality" metric, when no version is given, now resolves to the latest spec, `final_response_quality_v2` (previously pinned to `final_response_quality_v1`). Giving version `v1` explicitly still yields `final_response_quality_v1`. Every other catalog entry keeps its pinned version.
+- The metrics allowed for managed (Gemini Agent) evaluation runs gain `final_response_quality_v2` (alongside `safety_v1`, `final_response_quality_v1`, `multi_turn_task_success_v1`). Previously the new default would have been rejected there.
+- Wire format: no new fields. The spec name sent for an unversioned final response quality metric changes from `final_response_quality_v1` to `final_response_quality_v2` (evaluateInstances `metric_spec_name`, evaluation run `metric` / `metric_spec_name`).
+- Types: none. Defaults: as above.
+- Reference tests (oracle): unversioned resolves to v2 and explicit v1 to v1, independently and in any order; spec parameters + step judge configs carry the v2 spec name; v2 (named or resolved from the default) passes the managed-agent check; replay tests that recorded v1 now pin v1 explicitly.
 
 ## What it means for Go
-- Wire: `AgentRunConfig.wire()` now emits camelCase keys; user simulator / Gemini agent values unchanged (note on D15).
-- Type: `AgentRunConfig.SessionInput` was a raw `map[string]any`; it is now a typed `*SessionInput{UserID, State map[string]string}` sending `userId` / `sessionState` (D64, needs-human: breaking field type).
-- `app_name` not ported (D65; local ADK only, D17).
-- Decoding: `SessionInput.UnmarshalJSON` is lenient (camel/snake) at its own level; state map keys are never rewritten (D47).
-- Auto-built agent configs (WithAgent/WithAgentInfo) pick up the new casing automatically; no logic change.
+- `Predefined(FinalResponseQuality)` now resolves to `final_response_quality_v2`: removed from the pinned-version table so it falls through to the existing latest-spec table, which already mapped it to v2. `WithVersion("v1")` pins v1. Doc comment on the catalog constants updated.
+- Managed-agent allowed set gains `final_response_quality_v2`.
+- No API change. Judgment recorded in D66 (follow the reference default).
 
 ## Files changed
-- `run_types.go`: `AgentRunConfig.SessionInput` type, `AgentRunConfig.wire()` key casing, new `SessionInput` type (+ UnmarshalJSON, wire).
-- `wire_test.go`: `TestRunsCreateAgentWire` and `TestRunsCreateGeminiAgentWire` bodies now expect `agentEngine` / `geminiAgentConfig` / `userSimulatorConfig` (per the updated TestCreateEvaluationRunGeminiAgent assertions); new test below.
-- `example_test.go`: new `ExampleSessionInput`.
-- `DECISIONS.md`, `API.md`, `INVENTORY.md`, `UPSTREAM.md`.
+- `metric.go`: `pinnedVersion` (FinalResponseQuality removed), `managedAgentMetrics` (+v2), doc comments.
+- `wire_test.go`: `TestRunsCreateAgentWire` now uses `WithVersion("v1")` (mirrors the reference replay test change; wire body unchanged); new cases in `TestPredefinedResolution`; two new tests below.
+- `DECISIONS.md`, `UPSTREAM.md`, `SYNC_NOTES.md`.
 
 ## Tests added
-- `TestAgentRunConfigSessionInputWire` (oracle: test_agent_run_config_session_input_to_vertex / _from_vertex): request body `agentRunConfig` equals `{"agentEngine", "sessionInput":{"userId","sessionState"}}`; run response decodes back into `SessionInput`; camelCase and snake_case server forms both decode, state keys (`my_key`) kept verbatim.
-- `ExampleSessionInput`.
+- `TestPredefinedResolution`: +2 cases (default → v2, WithVersion("v1") → v1).
+- `TestFinalResponseQualityDefault` (oracle: test_final_response_quality_defaults_to_v2 / _explicit_v1 / _cache_isolation, TestJudgeModelStepConfigs): default and pinned resolve independently over repeated rounds; Score sends `metric_spec_name: final_response_quality_v2` with spec parameters.
+- `TestManagedAgentFinalResponseQualityV2` (oracle: test_final_response_quality_v2_passes / test_resolved_final_response_quality_passes): default, full spec name and RunMetric v2 all pass the Gemini Agent check and go out as `final_response_quality_v2`.
 
 ## New ledger entries
-- D64 (needs-human), D65; surprise S17. Notes appended to D15 and D49; D50 counts updated (165 examples, 12 UnmarshalJSON).
+- D66 (agent, not needs-human). Notes appended to D22 and D28; S4 annotated. Total 66 decisions.
 
 ## Skipped
-- `app_name` (D65: local-only, converter drops it).
-- `AgentRunConfigDict` typing change and the SessionInput class move: Python-only typing, no Go meaning.
+- Lazy-metric cache isolation as such: Go has no resolution cache (resolution is a pure function), so the test pins the observable behavior (order independence) only.
+- test_evaluate.py replay change (`FINAL_RESPONSE_QUALITY(version="v1")` in agent-data evaluate): no Go test uses that combination; behavior is covered by the explicit-v1 cases.

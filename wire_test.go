@@ -474,7 +474,7 @@ func TestRunsCreateAgentWire(t *testing.T) {
 	agent := "projects/123/locations/us-central1/reasoningEngines/456"
 	metrics := []evalsgo.Metric{
 		evalsgo.RunMetric("general_quality_v1", map[string]any{"predefined_metric_spec": map[string]any{"metric_spec_name": "general_quality_v1"}}),
-		evalsgo.Predefined(evalsgo.FinalResponseQuality),
+		evalsgo.Predefined(evalsgo.FinalResponseQuality, evalsgo.WithVersion("v1")), // pinned as in the reference test since 0baa7b2d3
 		evalsgo.RunMetric("llm_metric", map[string]any{"llm_based_metric_spec": map[string]any{"metric_prompt_template": "Evaluate the fluency."}}),
 		evalsgo.RunMetric("exact_match", map[string]any{"computation_based_metric_spec": map[string]any{"type": "EXACT_MATCH"}}),
 		evalsgo.RunMetric("exact_match_2", map[string]any{"computation_based_metric_spec": map[string]any{"type": "BLEU", "parameters": map[string]any{"use_effective_order": true}}}),
@@ -794,6 +794,10 @@ func TestPredefinedResolution(t *testing.T) {
 		{evalsgo.Predefined("GENERAL_QUALITY", evalsgo.WithVersion("V2")), "general_quality_v2"},
 		{evalsgo.Predefined("general_quality_v2"), "general_quality_v2"},
 		{evalsgo.Predefined("multi_turn_task_success_v1"), "multi_turn_task_success_v1"},
+		// 0baa7b2d3: unversioned FinalResponseQuality resolves to the latest
+		// spec; an explicit v1 still pins v1.
+		{evalsgo.Predefined(evalsgo.FinalResponseQuality), "final_response_quality_v2"},
+		{evalsgo.Predefined(evalsgo.FinalResponseQuality, evalsgo.WithVersion("v1")), "final_response_quality_v1"},
 	}
 	for _, tc := range cases {
 		if got, ok := tc.m.SpecName(); !ok || got != tc.want {
@@ -810,6 +814,51 @@ func TestPredefinedResolution(t *testing.T) {
 	}
 	if _, ok := evalsgo.LLM("x", "y").SpecName(); ok {
 		t.Error("LLM metric has no spec name")
+	}
+}
+
+// Mirrors test_final_response_quality_defaults_to_v2 / _explicit_v1 /
+// _cache_isolation and the TestJudgeModelStepConfigs assertion: the default
+// and the pinned metric resolve independently, in either order, and the
+// default is what goes on the wire.
+func TestFinalResponseQualityDefault(t *testing.T) {
+	for i := 0; i < 2; i++ {
+		v2, _ := evalsgo.Predefined(evalsgo.FinalResponseQuality).SpecName()
+		v1, _ := evalsgo.Predefined(evalsgo.FinalResponseQuality, evalsgo.WithVersion("v1")).SpecName()
+		if v2 != "final_response_quality_v2" || v1 != "final_response_quality_v1" {
+			t.Errorf("round %d: default = %q, v1 = %q", i, v2, v1)
+		}
+	}
+	ctx, f, c := setup(t)
+	m := evalsgo.Predefined(evalsgo.FinalResponseQuality, evalsgo.WithSpecParameters(map[string]any{"guidelines": "Be concise."}))
+	if _, err := c.Score(ctx, evalsgo.MetricInstance(evalsgo.Instance{Prompt: "Hi", Response: "Hello!"}, m)); err != nil {
+		t.Fatal(err)
+	}
+	spec := f.last().Body["metrics"].([]any)[0].(map[string]any)["predefined_metric_spec"].(map[string]any)
+	if spec["metric_spec_name"] != "final_response_quality_v2" {
+		t.Errorf("metric_spec_name = %v", spec["metric_spec_name"])
+	}
+}
+
+// Mirrors TestValidateManagedAgentMetrics.test_final_response_quality_v2_passes
+// and test_resolved_final_response_quality_passes.
+func TestManagedAgentFinalResponseQualityV2(t *testing.T) {
+	ctx, f, c := setup(t)
+	agent := "projects/p/locations/global/agents/a"
+	for _, m := range []evalsgo.Metric{
+		evalsgo.Predefined(evalsgo.FinalResponseQuality),
+		evalsgo.Predefined("final_response_quality_v2"),
+		evalsgo.RunMetric("final_response_quality_v2", map[string]any{"predefined_metric_spec": map[string]any{"metric_spec_name": "final_response_quality_v2"}}),
+	} {
+		if _, err := c.Runs.Create(ctx, evalsgo.FromBigQuery("bq://p.d.t", evalsgo.BigQueryColumns{Prompt: "request"}), gcsDest, []evalsgo.Metric{m},
+			evalsgo.WithAgent(agent), evalsgo.WithExperiment(res+"evaluationExperiments/exp-1")); err != nil {
+			t.Errorf("%s: %v", m.Name(), err)
+			continue
+		}
+		got := f.last().Body["evaluationConfig"].(map[string]any)["metrics"].([]any)[0].(map[string]any)["metric"]
+		if got != "final_response_quality_v2" {
+			t.Errorf("%s: metric = %v", m.Name(), got)
+		}
 	}
 }
 

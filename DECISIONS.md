@@ -26,7 +26,7 @@ Format per the go-sdk-taste skill (v2). A human edits `status: agent` to
 - **D62** Typed import result is an `Operation.ImportedSet() (string, bool)` accessor; `Response` stays an untyped map (revisits D8, sync 5f33314b8).
 - **D64** `AgentRunConfig.SessionInput` changes from a wire map to a typed `*SessionInput{UserID, State}` (breaking field type, sync 41d1c1610).
 
-Total decisions: 65 (D1–D65), plus 17 surprises (S1–S17).
+Total decisions: 66 (D1–D66), plus 17 surprises (S1–S17).
 
 ---
 
@@ -198,6 +198,7 @@ Total decisions: 65 (D1–D65), plus 17 surprises (S1–S17).
 - confidence: med
 - blast radius: public-api
 - status: agent — needs-human
+- note (0baa7b2d3): the reference unpinned FINAL_RESPONSE_QUALITY, so `Predefined(FinalResponseQuality)` now resolves through METRIC_LATEST_SPEC_NAME to `final_response_quality_v2`; every other property keeps its pin. Rule A unchanged (it already says "the version the reference's property pins"); see D66.
 
 ### D23: Metric validation
 - options: A) mirror pydantic validators (name non-empty and lower-cased; LLM template non-blank; sampling 1..32; CodeExecution must contain `def evaluate`; Registered name must match `projects/*/locations/*/evaluationMetrics/*`; step judge keys intent_extraction/rubric_generation/rubric_validation) B) server-side only
@@ -401,6 +402,7 @@ Total decisions: 65 (D1–D65), plus 17 surprises (S1–S17).
 ### D28: Managed-agent metric check
 - options: A) check resolved spec names (Predefined(Safety) → safety_v1 passes) B) mirror the reference, which checks pre-resolution names and so rejects every RubricMetric object (name "SAFETY" → "safety")
 - pick: A — B looks like a reference bug (S5); Registered/LLM/Code names and RunMetric names behave as in the reference
+- note (0baa7b2d3): `final_response_quality_v2` added to the supported set, as in the reference. Under A, `Predefined(FinalResponseQuality)` with a Gemini Agent resolves to v2 and passes (the reference's new test resolves the RubricMetric first, so it agrees with A on this case; S5 still holds for unresolved objects).
 - confidence: low
 - blast radius: behavior
 - status: agent — needs-human
@@ -509,12 +511,21 @@ Total decisions: 65 (D1–D65), plus 17 surprises (S1–S17).
 - blast radius: public-api
 - status: agent
 
+## L. Sync 0baa7b2d3 (FINAL_RESPONSE_QUALITY defaults to v2)
+
+### D66: Follow the new unversioned default for FinalResponseQuality
+- options: A) follow the reference: unversioned `Predefined(FinalResponseQuality)` resolves to `final_response_quality_v2`; `WithVersion("v1")` pins v1 B) keep resolving to v1 in Go for existing callers and document WithVersion("v2")
+- pick: A — why: defaults are reference business logic (skill: never invent it), the commit is explicitly a default change with "pass version explicitly when pinning" as the migration, and the oracle tests (test_final_response_quality_defaults_to_v2, TestJudgeModelStepConfigs) assert v2. No API change: same constant, same option. Callers that relied on the old default silently get a different judge spec, which is the same effect reference users get; called out in the doc comment on the catalog constants.
+- confidence: high
+- blast radius: behavior
+- status: agent
+
 ## Surprises (reference behavior worth a look)
 
 - **S1** `_CustomCodeExecutionSpec_to_vertex` maps `remote_custom_function` to the snake key `evaluation_function` while `evaluation_function` becomes `evaluationFunction`. Mirrored.
 - **S2** `_EvaluationInstance_to_vertex` sends `agent_data` as `agent_eval_data`; `_RubricBasedMetricSpec_to_vertex` nests `inline_rubrics` as `inline_rubrics.rubrics`. Mirrored.
 - **S3** `create_evaluation_metric(metric=RubricMetric.X)` always raises: `t_metric_for_registry` has no predefined branch.
-- **S4** `METRIC_LATEST_SPEC_NAME` is unreachable through RubricMetric: every name in it has a property pinned to v1/v2, although its comment says unversioned → latest. The tests confirm pinning.
+- **S4** `METRIC_LATEST_SPEC_NAME` is unreachable through RubricMetric: every name in it has a property pinned to v1/v2, although its comment says unversioned → latest. The tests confirm pinning. (0baa7b2d3: FINAL_RESPONSE_QUALITY is now the one exception that reaches it.)
 - **S5** `_validate_managed_agent_metrics` reads `.name` of lazy RubricMetric objects (`"SAFETY"`), so every RubricMetric is rejected for Gemini Agents. See D28.
 - **S6** `:evaluateInstances` is a relative path, so the URL is `.../locations/{l}/:evaluateInstances` (with a slash). The recorded replays imply the backend accepts it.
 - **S7** evaluateInstances bodies carry `"metric_spec_parameters": null`.

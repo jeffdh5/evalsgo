@@ -82,7 +82,8 @@ type SpecOption struct {
 
 // Names of the predefined (API-backed) metrics, for Predefined. Without
 // WithVersion each resolves to the version the reference pins (v1, or v2 for
-// FinalResponseMatch).
+// FinalResponseMatch), except FinalResponseQuality, which resolves to the
+// latest spec (final_response_quality_v2); pin it with WithVersion("v1").
 const (
 	GeneralQuality             = "general_quality"
 	TextQuality                = "text_quality"
@@ -104,11 +105,13 @@ const (
 )
 
 // pinnedVersion mirrors the RubricMetric properties of the reference.
+// FinalResponseQuality is deliberately absent: the reference resolves it
+// through latestSpec (upstream 0baa7b2d3).
 var pinnedVersion = map[string]string{
 	GeneralQuality: "v1", TextQuality: "v1", InstructionFollowing: "v1", Safety: "v1",
 	MultiTurnGeneralQuality: "v1", MultiTurnTextQuality: "v1", MultiTurnToolUseQuality: "v1",
 	MultiTurnTrajectoryQuality: "v1", MultiTurnTaskSuccess: "v1", FinalResponseMatch: "v2",
-	FinalResponseReferenceFree: "v1", FinalResponseQuality: "v1", Hallucination: "v1",
+	FinalResponseReferenceFree: "v1", Hallucination: "v1",
 	Grounding: "v1", ToolUseQuality: "v1", GeckoText2Image: "v1", GeckoText2Video: "v1",
 }
 
@@ -141,7 +144,7 @@ var latestSpec = map[string]string{
 
 // managedAgentMetrics are the metrics supported when the agent is a Gemini
 // Agent resource.
-var managedAgentMetrics = setOf("safety_v1", "final_response_quality_v1", "multi_turn_task_success_v1")
+var managedAgentMetrics = setOf("safety_v1", "final_response_quality_v1", "final_response_quality_v2", "multi_turn_task_success_v1")
 
 var judgeSteps = setOf("intent_extraction", "rubric_generation", "rubric_validation")
 
