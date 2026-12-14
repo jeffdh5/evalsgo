@@ -1,0 +1,451 @@
+# Decision ledger (evalsgo, slice 1, reference 10e9927)
+
+Format per the go-sdk-taste skill (v2). A human edits `status: agent` to
+`status: human: <letter>`. No prior human decisions existed.
+
+## Needs human (read these)
+
+- **D2** Take `*genai.ClientConfig` in `NewClient` (a core type in an exported signature, R24 tension).
+- **D4** `evaluate_instances` is `Client.Score`; CRUD uses Create/Get/List/Update/Delete.
+- **D5** One runtime-checked `Option` type for all calls instead of per-call typed option families.
+- **D6** `Metrics.Create` returns `*EvaluationMetric`, not the resource-name string.
+- **D8** Import `Operation.Wait` returns the finished op with an untyped `Response` map; reference has no response type.
+- **D21** Metric union shape: 5 constructors; validation errors deferred to first use; no step-based LLM metric constructor.
+- **D22** Catalog: GCS-backed prebuilt metrics (COHERENCE, FLUENCY, ...) and the GROUNDEDNESS alias are not exposed.
+- **D28** Managed-agent metric check uses resolved spec names (diverges from reference, which rejects RubricMetric objects).
+- **D35** GCS payload reading via a second core client + new `WithStorageBaseURL` ClientOption.
+- **D36** `Runs.Get(WithResultItems())` returns raw items instead of the reference's pandas-built EvaluationResult.
+- **D41** Inline import limit "< 4MB" enforced as < 4 MiB before sending.
+- **D44** Per-call `http_options` not exposed.
+- **D48** genai Tool / Content / GenerationConfig fields are `map[string]any` in wire form.
+- **D39** `Instance` is a plain text-only struct; multimodal contents only via WithRaw.
+- **D49** Second-tier fields (agent_config, run evaluationConfig, Harbor, comet/metricx, multimodal instances) are Raw()/WithRaw only.
+
+Total decisions: 56 (D1–D56), plus 14 surprises (S1–S14).
+
+---
+
+## A. Feature coverage (port / WithRaw-only / skip)
+
+### D1: Package path and stability
+- options: A) `evalsgo`, documented EXPERIMENTAL (v1beta1 API, community port) B) put it under an `x/`/experimental path now (R16)
+- pick: A — why: import path mandated by the task; R16 satisfied by package doc stating no compat promise
+- confidence: high
+- blast radius: public-api
+- status: agent
+
+### D16: Reference-language-only features (R25)
+- options: A) skip B) approximate in Go
+- pick: A — skipped: `EvaluationDataset` inputs to create_evaluation_run (pandas DataFrame / EvalCase → DataFrame → GCS upload), the pandas EvaluationResult built by include_evaluation_items, `show()`/visualization, `LLMMetric.load`/`to_yaml_file`, the `AsyncEvals` mirror (Go callers use goroutines), `_validate_dataset_agent_data` (EvaluationDataset only)
+- confidence: high
+- blast radius: public-api
+- status: agent
+
+### D17: Out-of-slice operations
+- options: A) skip and list B) stub
+- pick: A — not ported: evaluate, run_inference, batch_evaluate, generate_rubrics, generate_conversation_scenarios, _generate_user_scenarios, generate_loss_clusters, local ADK agents (permanently out of scope)
+- confidence: high
+- blast radius: public-api
+- status: agent
+
+### D18: `name` parameter of create_evaluation_run
+- options: A) drop it B) keep as `WithRunName`
+- pick: A — why: reference comment: "The backend rejects a caller-supplied `name` ... `name` is only used as a display_name fallback"; `WithDisplayName` covers it. Note the experiment display name never used `name` either.
+- confidence: high
+- blast radius: public-api
+- status: agent
+
+### D49: Fields not typed (reachable via WithRaw / Raw())
+- options: A) type everything B) type the common path, raw for the rest
+- pick: B — untyped: EvaluationRunInferenceConfig.agent_config (EvaluationRunAgentConfig), EvaluationRunConfig.autorater_config / prompt_template, EvaluationRun.evaluationConfig / analysisConfigs / evaluation_set_snapshot details, HarborTask/HarborDataset, comet/metricx results, multimodal InstanceData.contents and content_map_instance, rubric_enhanced_contents
+- confidence: med
+- blast radius: public-api
+- status: agent — needs-human
+
+### D50: Example coverage (R18)
+- options: A) Example for every exported identifier B) also for interface methods
+- pick: A — 160 runnable examples cover every exported type, func, method, var and the catalog const group; the 11 `UnmarshalJSON` methods (json.Unmarshaler plumbing) have none
+- confidence: high
+- blast radius: internal
+- status: agent
+
+### D51: Ledger file name
+- options: A) DECISIONS.md (workflow + task) B) FLAGS.md ("Done means" in the skill)
+- pick: A — why: the task and the skill's workflow section name DECISIONS.md; writing both would duplicate the ledger
+- confidence: high
+- blast radius: internal
+- status: agent
+
+## B. Shape of the calls
+
+### D2: Client constructor input
+- options: A) `NewClient(ctx, *genai.ClientConfig, ...ClientOption)` B) own `Config` struct copying Project/Location/Credentials/HTTPOptions
+- pick: A — why: R15 reuse core; precedent cloud.google.com/go/agentplatform.NewClient; the task's test instructions use genai.HTTPOptions. Tension with R24 (core type in an exported signature); it is the core's public config, not a generated wire type.
+- confidence: med
+- blast radius: public-api
+- status: agent — needs-human
+
+### D3: Resource grouping
+- options: A) sub-clients `c.Sets/Items/Runs/Experiments/Metrics` B) flat `c.CreateEvaluationSet`
+- pick: A — why: R17 (no stutter), agentplatform precedent, mirrors `client.evals.*_evaluation_set` grouping
+- confidence: high
+- blast radius: public-api
+- status: agent
+
+### D4: Verbs
+- options: A) CRUD verbs on resources + `Client.Score` for evaluate_instances B) `Client.EvaluateInstances` C) `Client.Evaluate`
+- pick: A — why: R3 domain verbs; `Evaluate` is reserved for the out-of-slice client-side evaluate(); Create is the domain verb for stored resources (AIP)
+- confidence: med
+- blast radius: public-api
+- status: agent — needs-human
+
+### D5: Option typing
+- options: A) one `Option` type; each option lists the calls that accept it; a mismatch fails before sending B) one exported option type per family combination (compile-time safety)
+- pick: A — why: B needs ~8 exported option types for shared options (WithDisplayName applies to 7 calls); A keeps R1 and fails before sending (R6 spirit). Metric-builder options are a separate `SpecOption` type, also checked per metric kind.
+- confidence: med
+- blast radius: public-api
+- status: agent — needs-human
+
+### D6: Return of Metrics.Create
+- options: A) `*EvaluationMetric` B) `string` resource name like the reference
+- pick: A — why: R2 (T, error) with the full resource; `.Name` gives the reference's value
+- confidence: med
+- blast radius: public-api
+- status: agent — needs-human
+
+### D9: Listing
+- options: A) single page + `Page[T]` with `Next`/`All` iterator B) auto-paging iterator only
+- pick: A — why: reference returns one page (page_size/page_token); genai Go `Page` precedent; `All` gives iter.Seq2 without extra requests until consumed
+- confidence: high
+- blast radius: public-api
+- status: agent
+
+### D44: Per-call HTTP options (config.http_options)
+- options: A) not exposed B) `WithHTTPOptions(genai.HTTPOptions)` C) narrow `WithHeader`/`WithTimeout`
+- pick: A — why: R24 forbids the core type in signatures; ctx covers deadlines; client-level HTTPOptions cover headers/base URL; WithRaw covers bodies
+- confidence: med
+- blast radius: public-api
+- status: agent — needs-human
+
+### D46: Escape hatches (R14)
+- options: A) `WithRaw(func(body map[string]any))` on every call + `Raw()` on every response B) only on create calls
+- pick: A — body is the exact wire map (see D15); `Raw()` is the server JSON without core's `sdkHttpResponse`
+- confidence: high
+- blast radius: public-api
+- status: agent
+
+## C. Unions (R4/R5/R12)
+
+### D19: Evaluation run data source
+- options: A) `FromEvaluationSet` / `FromBigQuery` constructors + `(value, ok)` accessors, also used to decode responses B) struct with two optional fields
+- pick: A; zero DataSource is rejected before sending
+- confidence: high
+- blast radius: public-api
+- status: agent
+
+### D20: Prompt template
+- options: A) `InlineTemplate` / `TemplateFromGCS` B) struct
+- pick: A — doc: "Only one of `prompt_template` or `gcs_uri` should be set"
+- confidence: high
+- blast radius: public-api
+- status: agent
+
+### D21: Metric union
+- options: A) opaque `Metric` from `Predefined`, `LLM`, `CodeExecution`, `Registered`, `RunMetric` (raw UnifiedMetric escape hatch, also used for computation-based metrics); constructor errors are stored and reported at first use, before sending B) constructors return `(Metric, error)` C) also add `StepBased(...)`
+- pick: A — why: keeps metric lists literal-friendly (`[]Metric{Predefined(...), LLM(...)}`); step-based LLM metrics (steps, preprocessor, step validation rules) only via `RunMetric` in this slice
+- confidence: med
+- blast radius: public-api
+- status: agent — needs-human
+
+### D37: evaluate_instances input union
+- options: A) one constructor per input kind (ExactMatch, BLEU, ROUGE, ToolCallValid, ToolNameMatch, ToolParameterKeyMatch, ToolParameterKVMatch, Pointwise, Pairwise, RubricBased, MetricInstance) B) one struct
+- pick: A; json_instance is taken as a verbatim string (validated with json.Valid) so the bytes match what the caller writes, as in the reference
+- confidence: high
+- blast radius: public-api
+- status: agent
+
+### D38: metrics vs metric_sources
+- options: A) `MetricInstance(instance, metric)`: Registered → `metricSources`, others → `metrics` (as the reference's metric handlers do) B) separate constructors
+- pick: A — the reference's own handlers route exactly this way (LLM/predefined handlers → `metrics`, registered-metric handler → `metric_sources`); single metric at type level (doc: "only the first one will be evaluated"); a post-hook check rejects >1 metric added via WithRaw
+- confidence: high
+- blast radius: public-api
+- status: agent
+
+### D39: Evaluation instance
+- options: A) plain struct with text fields, `Other` map, raw AgentData/RubricGroups, `*InteractionSource` B) InstanceData union per field
+- pick: A — multimodal `contents` only via WithRaw; Interaction vs AgentData exclusivity (doc) checked after hooks; `interaction` required (doc) checked before sending
+- confidence: med
+- blast radius: public-api
+- status: agent — needs-human
+
+### D40: Score result accessors (R11/R12)
+- options: A) `Score()`, `Scores()`, `Explanation()`, `PairwiseChoice()` returning (v, ok) + typed `MetricResults` + `Raw()` B) typed struct per result kind
+- pick: A
+- confidence: high
+- blast radius: public-api
+- status: agent
+
+## D. Helpers: what they mean
+
+### D22: Predefined catalog and version resolution
+- options: A) string constants; without WithVersion use the version the reference's RubricMetric property pins (v1; v2 for FINAL_RESPONSE_MATCH); METRIC_LATEST_SPEC_NAME only for unpinned names; full spec names accepted B) resolve unversioned to latest
+- pick: A — oracle: TestPrebuiltMetricLoaderVersionPinning; GCS-backed prebuilt metrics (COHERENCE, FLUENCY, VERBOSITY, SUMMARIZATION_QUALITY, QUESTION_ANSWERING_QUALITY, MULTI_TURN_CHAT_QUALITY, MULTI_TURN_SAFETY) need YAML + GCS listing and are rejected at use; deprecated GROUNDEDNESS alias not ported
+- confidence: med
+- blast radius: public-api
+- status: agent — needs-human
+
+### D23: Metric validation
+- options: A) mirror pydantic validators (name non-empty and lower-cased; LLM template non-blank; sampling 1..32; CodeExecution must contain `def evaluate`; Registered name must match `projects/*/locations/*/evaluationMetrics/*`; step judge keys intent_extraction/rubric_generation/rubric_validation) B) server-side only
+- pick: A (R7/R19); note the reference's `CodeExecutionMetric()` helper skips the `def evaluate` check, the class does not — Go always checks
+- confidence: med
+- blast radius: behavior
+- status: agent
+
+### D24: Registrable metrics
+- options: A) only LLM and CodeExecution (t_metric_for_registry raises otherwise) B) also predefined
+- pick: A, error before sending
+- confidence: high
+- blast radius: behavior
+- status: agent
+
+### D25: Metrics.Create display name
+- options: A) default to the (lower-cased) metric name B) none
+- pick: A — reference fallback
+- confidence: high
+- blast radius: behavior
+- status: agent
+
+### D29: Loss analysis configs
+- options: A) metric required for explicit configs, candidate optional; metric names via `_resolve_metric_name` (spec name for Predefined) B) both required (docs say "Required.")
+- pick: A — oracle `test_loss_analysis_metrics_no_inference_configs` sends candidate None
+- confidence: med
+- blast radius: behavior
+- status: agent
+
+### D52: "Required" string fields of instances
+- options: A) only check "at least one instance" B) also reject empty prediction/reference
+- pick: A — Go cannot tell unset from empty and an empty model output is a valid prediction
+- confidence: med
+- blast radius: behavior
+- status: agent
+
+### D53: Experiments.Update mask
+- options: A) send only what WithUpdateMask gives B) compute a mask from the set options
+- pick: A — reference does not compute one
+- confidence: high
+- blast radius: behavior
+- status: agent
+
+### D55: Red-teaming config
+- options: A) any WithRedTeaming (even empty) sends one analysis config B) drop empty
+- pick: A — an empty pydantic model is truthy in the reference
+- confidence: med
+- blast radius: behavior
+- status: agent
+
+## E. Lifecycles
+
+### D7: Delete results
+- options: A) every Delete returns `*Operation` B) mirror the reference (None for sets/metrics, op for experiments)
+- pick: A — R20; the server returns an operation in all three cases
+- confidence: high
+- blast radius: public-api
+- status: agent
+
+### D8: Import long-running operation
+- options: A) `*Operation` with `Poll`/`Wait` (5 s interval from `_poll_operation`), finished-with-error → `*Error{Status}`; result as untyped `Response` map B) typed `*ImportOp` returning `*EvaluationSet`
+- pick: A — reference's ImportEvaluationSetOperation has no response field, so typing the result would be a guess
+- confidence: med
+- blast radius: public-api
+- status: agent — needs-human
+
+### D33: Experiment auto-creation in Runs.Create
+- options: A) hidden, as in the reference (POST evaluationExperiments with display name = run display name or `SDK Experiment M/D/YYYY, H:MM:SS AM` local time), opt out with WithExperiment B) require an experiment
+- pick: A
+- confidence: high
+- blast radius: behavior
+- status: agent
+
+### D36: include_evaluation_items
+- options: A) `WithResultItems()` fetches the results set and each item into `ResultItems` (errors returned) B) skip entirely
+- pick: A — the fetch is reference behavior; the pandas EvaluationResult conversion is skipped (D16)
+- confidence: med
+- blast radius: public-api
+- status: agent — needs-human
+
+## F. Constraints: type-level, pre-send, or server
+
+### D41: Import sources
+- options: A) union constructors (type-level single source) + post-hook "exactly one" body check (R22, opt out with WithoutValidation); inline payload must be < 4 MiB; dest non-empty B) server-side
+- pick: A — "< 4MB" read as 4·2^20 bytes; the exact unit is not documented
+- confidence: low
+- blast radius: behavior
+- status: agent — needs-human
+
+### D43: Item type on create
+- options: A) only REQUEST/RESULT B) any
+- pick: A — doc: "Only `import_evaluation_set` creates items of this type" (HARBOR_TASK)
+- confidence: high
+- blast radius: behavior
+- status: agent
+
+### D13: Empty names
+- options: A) reject before sending for every name-taking call B) only where the reference does (sets/items/runs)
+- pick: A
+- confidence: high
+- blast radius: behavior
+- status: agent
+
+### D56: Exclusive pairs in Runs.Create (R6)
+- options: A) error before sending for WithAgentInfo+WithInferenceConfig and WithLossAnalysisMetrics+WithLossAnalysisConfigs B) last wins
+- pick: A — reference raises ValueError for both
+- confidence: high
+- blast radius: behavior
+- status: agent
+
+## G. "SDK does it for you"
+
+### D30: Auto inference config
+- options: A) mirror: when no inference config and WithAgent/WithAgentInfo, build `{name or "candidate-1": {agents, agentRunConfig{agent_engine | gemini_agent_config, user_simulator_config(max_turn default 5)}}}` B) expose only explicit configs
+- pick: A
+- confidence: high
+- blast radius: behavior
+- status: agent
+
+### D31: Model name expansion
+- options: A) mirror `_normalize_inference_model_name` (short Gemini names, publishers/, endpoints/, tunedModels/, models/; error without project/location; reject others) B) send as given
+- pick: A
+- confidence: high
+- blast radius: behavior
+- status: agent
+
+### D32: Default prompt template lookup
+- options: A) mirror: for each inference config without a template and an evaluation-set source, GET the set, GET its first item (+ payload) and use "{prompt}" if its prompt template data has `prompt`; lookup errors ignored (reference logs a warning) B) never look up
+- pick: A — note it adds 2–3 requests per candidate before the run is created
+- confidence: med
+- blast radius: behavior
+- status: agent
+
+### D34: Agent Engine label
+- options: A) mirror `_add_evaluation_run_labels` B) skip
+- pick: A
+- confidence: high
+- blast radius: behavior
+- status: agent
+
+### D35: Item payloads from Cloud Storage
+- options: A) a second core client (`genai.NewInternalAPIClient` with the main client's credentials/HTTP client, BaseURL = Storage JSON API, collection scope) reading `b/{bucket}/o/{object}?alt=media`; `WithStorageBaseURL` to override; failures leave the payload empty and are reported by `PayloadErr()` (reference logs and continues) B) skip hydration C) own storage client
+- pick: A — why: core has no GCS reader, and a per-request BaseURLResourceScope is ignored by core's option merge, so a second core client is the only way to reuse core auth/retries (R15)
+- confidence: low
+- blast radius: public-api
+- status: agent — needs-human
+
+### D11: Names of sets/items/runs
+- options: A) mirror the reference: a full name is reduced to its ID and resolved in the client's project/location B) use full names as given
+- pick: A — keeps URLs identical to the reference; caveat: a name from another project/location is silently re-homed (S9)
+- confidence: med
+- blast radius: behavior
+- status: agent
+
+### D12: Bare IDs for experiments/metrics
+- options: A) expand a bare ID to `evaluationExperiments/{id}` / `evaluationMetrics/{id}` B) send as given (the reference would build a broken URL)
+- pick: A — full names produce exactly the reference URL
+- confidence: med
+- blast radius: behavior
+- status: agent
+
+## H. Wire format and plumbing
+
+### D10: Query string order
+- options: A) hand-built in reference order (pageSize, pageToken, filter, orderBy; urlencode quoting) B) `genai.InternalCreateURLQuery` (sorts keys)
+- pick: A — byte-identical URLs to the reference
+- confidence: high
+- blast radius: behavior
+- status: agent
+
+### D14: evaluateInstances path
+- options: A) send ":evaluateInstances" relative, like the reference (core yields `.../locations/{l}/:evaluateInstances`, same as the reference's client) B) build `.../locations/{l}:evaluateInstances`
+- pick: A — wire parity; see S6
+- confidence: med
+- blast radius: behavior
+- status: agent
+
+### D15: Key casing
+- options: A) mirror the converters exactly: top-level keys camelCase, values the converters pass through keep snake_case (e.g. `dataSource.evaluation_set`, `outputConfig.gcs_destination.output_uri_prefix`, `encryptionSpec.kms_key_name`) B) camelCase everywhere
+- pick: A — wire parity with the reference; the API accepts both
+- confidence: high
+- blast radius: behavior
+- status: agent
+
+### D26: Run metric payloads
+- options: A) mirror t_metrics → UnifiedMetric (exclude_none) → `_UnifiedMetric_to_vertex`; unknown UnifiedMetric keys rejected (pydantic extra=forbid), so metrics named exact_match/bleu/rouge* fail in runs (S13) B) pass anything
+- pick: A
+- confidence: med
+- blast radius: behavior
+- status: agent
+
+### D27: Nulls in evaluateInstances metrics
+- options: A) keep `metric_spec_parameters: null` (reference sends raw t_metrics output) B) drop nulls
+- pick: A
+- confidence: med
+- blast radius: behavior
+- status: agent
+
+### D28: Managed-agent metric check
+- options: A) check resolved spec names (Predefined(Safety) → safety_v1 passes) B) mirror the reference, which checks pre-resolution names and so rejects every RubricMetric object (name "SAFETY" → "safety")
+- pick: A — B looks like a reference bug (S5); Registered/LLM/Code names and RunMetric names behave as in the reference
+- confidence: low
+- blast radius: behavior
+- status: agent — needs-human
+
+### D42: Inline import bytes
+- options: A) `[]byte` → standard base64 (Go encoding/json, as go-genai does for Blob data) B) URL-safe base64 like the reference's encode_unserializable_types
+- pick: A — the API accepts both; core precedent
+- confidence: med
+- blast radius: behavior
+- status: agent
+
+### D45: Errors (R23)
+- options: A) single `*Error{Op, Field, Msg, Status, Err}`; transport errors wrapped (`errors.As(err, &genai.APIError{})` works); validation errors name the field B) return core errors bare
+- pick: A — note `genai.APIError` is not comparable (S11), so use errors.As, never errors.Is/==
+- confidence: high
+- blast radius: public-api
+- status: agent
+
+### D47: Response decoding
+- options: A) decode the server's camelCase JSON directly (the reference snake-cases it via `_from_vertex` / `_camel_key_to_snake`); payload types (item request/result, verdicts, inference configs) accept both cases per level so map keys (template variables) are never rewritten B) snake-case the whole map first
+- pick: A — B would corrupt user keys such as `golden_schema` → `goldenSchema`
+- confidence: med
+- blast radius: internal
+- status: agent
+
+### D48: Generated core types in inputs (R24)
+- options: A) `map[string]any` in wire form for genai Tool (AgentConfig.Tools), GenerateContentConfig (UserSimulatorConfig.ModelConfig), GenerationConfig (judge), Content (prompt template values) B) use genai types
+- pick: A — R24; loses compile-time checking of those nested shapes
+- confidence: med
+- blast radius: public-api
+- status: agent — needs-human
+
+### D54: Operation polling details
+- options: A) `Poll` returns (done, err) and refreshes the handle; `Wait` polls immediately, then every 5 s, honoring ctx B) exponential backoff
+- pick: A — `_poll_operation` precedent
+- confidence: high
+- blast radius: behavior
+- status: agent
+
+## Surprises (reference behavior worth a look)
+
+- **S1** `_CustomCodeExecutionSpec_to_vertex` maps `remote_custom_function` to the snake key `evaluation_function` while `evaluation_function` becomes `evaluationFunction`. Mirrored.
+- **S2** `_EvaluationInstance_to_vertex` sends `agent_data` as `agent_eval_data`; `_RubricBasedMetricSpec_to_vertex` nests `inline_rubrics` as `inline_rubrics.rubrics`. Mirrored.
+- **S3** `create_evaluation_metric(metric=RubricMetric.X)` always raises: `t_metric_for_registry` has no predefined branch.
+- **S4** `METRIC_LATEST_SPEC_NAME` is unreachable through RubricMetric: every name in it has a property pinned to v1/v2, although its comment says unversioned → latest. The tests confirm pinning.
+- **S5** `_validate_managed_agent_metrics` reads `.name` of lazy RubricMetric objects (`"SAFETY"`), so every RubricMetric is rejected for Gemini Agents. See D28.
+- **S6** `:evaluateInstances` is a relative path, so the URL is `.../locations/{l}/:evaluateInstances` (with a slash). The recorded replays imply the backend accepts it.
+- **S7** evaluateInstances bodies carry `"metric_spec_parameters": null`.
+- **S8** `get_evaluation_item` replaces the payload with an empty object when the GCS read fails, so "no payload" and "empty payload" look the same.
+- **S9** Name stripping (`name.split("/")[-1]`) re-homes cross-project/location names into the client's project.
+- **S10** delete_evaluation_set/metric discard the operation while delete_evaluation_experiment returns it.
+- **S11** `genai.APIError` holds a slice, so `==`/errors.Is on it panics at run time.
+- **S12** LossAnalysisConfig.candidate is documented "Required." but the reference sends None when it cannot infer one.
+- **S13** `t_metrics` emits `exact_match_spec`, which is not a UnifiedMetric field, so an exact_match Metric fails inside create_evaluation_run.
+- **S14** `_get_default_prompt_template` runs for agent-only inference configs too and does network calls per candidate; errors are swallowed.

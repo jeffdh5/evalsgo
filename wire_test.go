@@ -1,0 +1,705 @@
+package evalsgo_test
+
+// wire_test.go: request shapes derived from the reference's request
+// converters (evals.py, upstream 10e9927) and handwritten helpers. Each
+// expected body names the converter it comes from, so these tests check
+// wire compatibility with the reference, not just this package's own
+// assumptions.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+
+	"evalsgo"
+
+	"google.golang.org/genai"
+)
+
+func canon(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var x any
+	if err := json.Unmarshal(b, &x); err != nil {
+		t.Fatal(err)
+	}
+	b, _ = json.Marshal(x)
+	return string(b)
+}
+
+func wantBody(t *testing.T, got map[string]any, wantJSON string) {
+	t.Helper()
+	var want any
+	if err := json.Unmarshal([]byte(wantJSON), &want); err != nil {
+		t.Fatalf("bad want JSON: %v", err)
+	}
+	if g, w := canon(t, got), canon(t, want); g != w {
+		t.Errorf("body mismatch\n got: %s\nwant: %s", g, w)
+	}
+}
+
+func wantReq(t *testing.T, r recorded, method, path, query string) {
+	t.Helper()
+	if r.Method != method || r.Path != path || r.Query != query {
+		t.Errorf("request = %s %s ?%s, want %s %s ?%s", r.Method, r.Path, r.Query, method, path, query)
+	}
+}
+
+func setup(t *testing.T) (context.Context, *fake, *evalsgo.Client) {
+	t.Helper()
+	f := startFake()
+	t.Cleanup(f.Close)
+	ctx := context.Background()
+	return ctx, f, newClient(ctx, f)
+}
+
+const kms = "projects/my-project/locations/us-central1/keyRings/kr/cryptoKeys/k"
+
+// --- evaluation sets ------------------------------------------------------------
+
+func TestSetsCreateWire(t *testing.T) {
+	ctx, f, c := setup(t)
+	items := []string{res + "evaluationItems/1", res + "evaluationItems/2"}
+	set, err := c.Sets.Create(ctx, items, evalsgo.WithDisplayName("test_eval_set"), evalsgo.WithEncryptionKey(kms))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// _CreateEvaluationSetParameters_to_vertex: encryption_spec is passed
+	// through un-converted, so its inner key stays snake_case.
+	wantReq(t, f.last(), "POST", "evaluationSets", "")
+	wantBody(t, f.last().Body, `{"evaluationItems":["`+items[0]+`","`+items[1]+`"],"displayName":"test_eval_set","encryptionSpec":{"kms_key_name":"`+kms+`"}}`)
+	if set.DisplayName != "test_eval_set" || !reflect.DeepEqual(set.Items, items) || set.EncryptionSpec.KMSKeyName != kms {
+		t.Errorf("decoded set = %+v", set)
+	}
+	if set.CreateTime.IsZero() || set.Raw()["name"] != res+"evaluationSets/111" {
+		t.Errorf("create time / raw not decoded: %+v", set)
+	}
+}
+
+func TestSetsGetListDeleteWire(t *testing.T) {
+	ctx, f, c := setup(t)
+	// get_evaluation_set reduces a full name to its ID: path evaluationSets/{name}.
+	if _, err := c.Sets.Get(ctx, res+"evaluationSets/111"); err != nil {
+		t.Fatal(err)
+	}
+	wantReq(t, f.last(), "GET", "evaluationSets/111", "")
+	if _, err := c.Sets.Get(ctx, ""); err == nil {
+		t.Error("empty name: want error")
+	}
+
+	// _ListEvaluationSetsConfig_to_vertex: query order pageSize, pageToken,
+	// filter, orderBy (urlencode keeps insertion order).
+	page, err := c.Sets.List(ctx, evalsgo.WithPageSize(5), evalsgo.WithFilter(`display_name="my_dataset"`), evalsgo.WithOrderBy("create_time desc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantReq(t, f.last(), "GET", "evaluationSets", "pageSize=5&filter=display_name%3D%22my_dataset%22&orderBy=create_time+desc")
+	if len(page.Items) != 2 || page.NextPageToken != "page2" || page.Items[1].Raw()["displayName"] != "b" {
+		t.Fatalf("page = %+v", page)
+	}
+	if _, err := page.Next(ctx); err != nil {
+		t.Fatal(err)
+	}
+	wantReq(t, f.last(), "GET", "evaluationSets", "pageSize=5&pageToken=page2&filter=display_name%3D%22my_dataset%22&orderBy=create_time+desc")
+
+	op, err := c.Sets.Delete(ctx, res+"evaluationSets/111")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantReq(t, f.last(), "DELETE", "evaluationSets/111", "")
+	if !op.Done || op.Name != res+"operations/del-1" {
+		t.Errorf("op = %+v", op)
+	}
+}
+
+func TestSetsImportWire(t *testing.T) {
+	ctx, f, c := setup(t)
+	op, err := c.Sets.Import(ctx,
+		evalsgo.ImportFromCloudTrace("vertex-sdk-dev", nil, []string{"replay-session-1"}),
+		"gs://agent-eval-datasets/eval-import-replay/output/",
+		evalsgo.WithDisplayName("replay-test-import-set"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// _ImportEvaluationSetParameters_to_vertex: nested values stay snake_case.
+	wantReq(t, f.last(), "POST", "evaluationSets:import", "")
+	wantBody(t, f.last().Body, `{"evaluationSet":{"display_name":"replay-test-import-set"},
+		"gcsDestination":{"output_uri_prefix":"gs://agent-eval-datasets/eval-import-replay/output/"},
+		"cloudTraceSource":{"project_id":"vertex-sdk-dev","session_ids":["replay-session-1"]}}`)
+	if op.Done || !strings.Contains(op.Name, "/operations/") {
+		t.Fatalf("op = %+v", op)
+	}
+	if _, err := op.Wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+	wantReq(t, f.last(), "GET", "evaluationSets/333/operations/imp-1", "")
+	if !op.Done || op.Response["name"] != res+"evaluationSets/333" {
+		t.Errorf("waited op = %+v", op)
+	}
+
+	n := len(f.requests())
+	// Exactly one source: checked after WithRaw hooks.
+	addGCS := evalsgo.WithRaw(func(b map[string]any) { b["gcsSource"] = map[string]any{"gcs_uri": "gs://b/x.jsonl"} })
+	if _, err := c.Sets.Import(ctx, evalsgo.ImportInline([]byte("{}"), evalsgo.ImportSchema{}), "gs://b/out/", addGCS); err == nil {
+		t.Error("two sources after WithRaw: want error")
+	}
+	if _, err := c.Sets.Import(ctx, evalsgo.ImportSource{}, "gs://b/out/"); err == nil {
+		t.Error("zero source: want error")
+	}
+	big := make([]byte, 4<<20)
+	if _, err := c.Sets.Import(ctx, evalsgo.ImportInline(big, evalsgo.ImportSchema{}), "gs://b/out/"); err == nil {
+		t.Error("4MB inline: want error")
+	}
+	if _, err := c.Sets.Import(ctx, evalsgo.ImportFromGCS("gs://b/in.jsonl", evalsgo.ImportSchema{}), "gs://b/out/", evalsgo.WithLabels(nil)); err == nil {
+		t.Error("unsupported option: want error")
+	}
+	if got := len(f.requests()); got != n {
+		t.Errorf("invalid imports sent %d requests", got-n)
+	}
+	// Explicit opt-out sends the hooked body as is.
+	if _, err := c.Sets.Import(ctx, evalsgo.ImportInline([]byte("{}"), evalsgo.ImportSchema{DataFormat: "JSONL"}), "gs://b/out/", addGCS, evalsgo.WithoutValidation()); err != nil {
+		t.Fatal(err)
+	}
+	wantBody(t, f.last().Body, `{"evaluationSet":{},"gcsDestination":{"output_uri_prefix":"gs://b/out/"},
+		"inlineSource":{"content":"e30=","import_schema_config":{"data_format":"JSONL"}},"gcsSource":{"gcs_uri":"gs://b/x.jsonl"}}`)
+}
+
+// --- evaluation items ------------------------------------------------------------
+
+func TestItemsWire(t *testing.T) {
+	ctx, f, c := setup(t)
+	gcs := "gs://lakeyk-limited-bucket/agora_eval_080525/request_4813679498589372416.json"
+	if _, err := c.Items.Create(ctx, evalsgo.ItemRequest, gcs, evalsgo.WithDisplayName("test_eval_item")); err != nil {
+		t.Fatal(err)
+	}
+	// _CreateEvaluationItemParameters_to_vertex.
+	wantReq(t, f.last(), "POST", "evaluationItems", "")
+	wantBody(t, f.last().Body, `{"evaluationItemType":"REQUEST","gcsUri":"`+gcs+`","displayName":"test_eval_item"}`)
+	if _, err := c.Items.Create(ctx, evalsgo.ItemHarborTask, gcs); err == nil {
+		t.Error("HARBOR_TASK: want error")
+	}
+
+	// get_evaluation_item: path evaluationItems/{id}, then the payload is
+	// read from Cloud Storage.
+	it, err := c.Items.Get(ctx, res+"evaluationItems/1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqs := f.requests()
+	wantReq(t, reqs[len(reqs)-2], "GET", "evaluationItems/1", "")
+	wantReq(t, reqs[len(reqs)-1], "GET", "/storage/v1/b/eval-bucket/o/items%2Frequest_1.json", "alt=media")
+	if it.PayloadErr() != nil || it.Request == nil || it.Request.Prompt.Text != "What is the capital of France?" ||
+		it.Request.CandidateResponses[0].Candidate != "gemini-2.5-flash" || it.Request.Prompt.TemplateValues["prompt"] == nil {
+		t.Fatalf("request payload = %+v (err %v)", it.Request, it.PayloadErr())
+	}
+
+	it, err = c.Items.Get(ctx, "2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := it.Result
+	if r == nil || r.CandidateResults[0].Metric != "general_quality_v1" || *r.CandidateResults[0].Score != 0.75 ||
+		!r.CandidateResults[0].RubricVerdicts[0].Verdict || r.CandidateResults[0].RubricVerdicts[0].EvaluatedRubric.Description != "The response is in English." {
+		t.Fatalf("result payload = %+v", r)
+	}
+
+	// A failed payload read does not fail Get (reference behavior).
+	f.override["GET /storage/v1/b/eval-bucket/o/items%2Frequest_1.json"] = "!"
+	it, err = c.Items.Get(ctx, "1")
+	if err != nil || it.Request != nil || it.PayloadErr() == nil {
+		t.Errorf("failed payload read: item %+v, err %v, payloadErr %v", it, err, it.PayloadErr())
+	}
+}
+
+// --- experiments ------------------------------------------------------------------
+
+func TestExperimentsWire(t *testing.T) {
+	ctx, f, c := setup(t)
+	if _, err := c.Experiments.Create(ctx, evalsgo.WithDisplayName("sdk-update-delete-test"),
+		evalsgo.WithLabels(map[string]string{"team": "evals"}), evalsgo.WithMergeStrategy(evalsgo.MergeSharedResultSet),
+		evalsgo.WithMetadata(map[string]any{"commit": "abc"})); err != nil {
+		t.Fatal(err)
+	}
+	// _CreateEvaluationExperimentParameters_to_vertex.
+	wantReq(t, f.last(), "POST", "evaluationExperiments", "")
+	wantBody(t, f.last().Body, `{"displayName":"sdk-update-delete-test","labels":{"team":"evals"},"mergeStrategy":"SHARED_RESULT_SET","metadata":{"commit":"abc"}}`)
+
+	// Path "{name}": a full name is used as is (the fake strips the
+	// /v1beta1/projects/my-project/locations/us-central1/ prefix).
+	name, rel := res+"evaluationExperiments/exp-1", "evaluationExperiments/exp-1"
+	if _, err := c.Experiments.Get(ctx, name); err != nil {
+		t.Fatal(err)
+	}
+	wantReq(t, f.last(), "GET", rel, "")
+	if _, err := c.Experiments.Get(ctx, "exp-1"); err != nil {
+		t.Fatal(err)
+	}
+	wantReq(t, f.last(), "GET", rel, "")
+
+	// _UpdateEvaluationExperimentConfig_to_vertex: update_mask goes to the
+	// query, the rest to the body.
+	up, err := c.Experiments.Update(ctx, name, evalsgo.WithDisplayName("renamed"), evalsgo.WithUpdateMask("display_name"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantReq(t, f.last(), "PATCH", rel, "updateMask=display_name")
+	wantBody(t, f.last().Body, `{"displayName":"renamed"}`)
+	if up.DisplayName != "renamed" {
+		t.Errorf("updated = %+v", up)
+	}
+
+	if _, err := c.Experiments.List(ctx, evalsgo.WithFilter(`display_name="my-experiment"`)); err != nil {
+		t.Fatal(err)
+	}
+	wantReq(t, f.last(), "GET", "evaluationExperiments", "filter=display_name%3D%22my-experiment%22")
+
+	if _, err := c.Experiments.Delete(ctx, name); err != nil {
+		t.Fatal(err)
+	}
+	wantReq(t, f.last(), "DELETE", rel, "")
+}
+
+// --- registered metrics ------------------------------------------------------------
+
+func TestMetricsWire(t *testing.T) {
+	ctx, f, c := setup(t)
+	m, err := c.Metrics.Create(ctx, evalsgo.LLM("custom_llm_metric", "test_prompt_template"),
+		evalsgo.WithDisplayName("test_metric"), evalsgo.WithDescription("test_description"), evalsgo.WithEncryptionKey(kms))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// _CreateEvaluationMetricParameters_to_vertex + t_metric_for_registry.
+	wantReq(t, f.last(), "POST", "evaluationMetrics", "")
+	wantBody(t, f.last().Body, `{"displayName":"test_metric","description":"test_description",
+		"metric":{"llm_based_metric_spec":{"metric_prompt_template":"test_prompt_template"}},
+		"encryptionSpec":{"kms_key_name":"`+kms+`"}}`)
+	if m.Name != res+"evaluationMetrics/42" {
+		t.Errorf("metric = %+v", m)
+	}
+
+	// Display name falls back to the metric name; code metrics map to
+	// custom_code_execution_spec.evaluation_function.
+	code := "def evaluate(instance):\n  return 1.0"
+	if _, err := c.Metrics.Create(ctx, evalsgo.CodeExecution("Exactish", code)); err != nil {
+		t.Fatal(err)
+	}
+	wantBody(t, f.last().Body, `{"displayName":"exactish","metric":{"custom_code_execution_spec":{"evaluation_function":"def evaluate(instance):\n  return 1.0"}}}`)
+
+	n := len(f.requests())
+	// The reference cannot register predefined metrics (t_metric_for_registry
+	// raises "Unsupported metric type").
+	if _, err := c.Metrics.Create(ctx, evalsgo.Predefined(evalsgo.GeneralQuality)); err == nil {
+		t.Error("predefined registration: want error")
+	}
+	if len(f.requests()) != n {
+		t.Error("invalid create sent a request")
+	}
+
+	if _, err := c.Metrics.Get(ctx, m.Name); err != nil {
+		t.Fatal(err)
+	}
+	wantReq(t, f.last(), "GET", "evaluationMetrics/42", "") // path "{evaluation_metric}"
+	page, err := c.Metrics.List(ctx, evalsgo.WithFilter(`display_name="tone-check-v1"`), evalsgo.WithOrderBy("create_time desc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantReq(t, f.last(), "GET", "evaluationMetrics", "filter=display_name%3D%22tone-check-v1%22&orderBy=create_time+desc")
+	if page.Items[0].DisplayName != "tone-check-v1" {
+		t.Errorf("page = %+v", page.Items[0])
+	}
+	if _, err := c.Metrics.Delete(ctx, m.Name); err != nil {
+		t.Fatal(err)
+	}
+	wantReq(t, f.last(), "DELETE", "evaluationMetrics/42", "")
+}
+
+// --- evaluation runs ------------------------------------------------------------------
+
+const gcsDest = "gs://lakeyk-limited-bucket/eval_run_output"
+
+func agentInfo() evalsgo.AgentInfo {
+	return evalsgo.AgentInfo{
+		Name: "agent-1",
+		Agents: map[string]evalsgo.AgentConfig{"agent-1": {
+			ID: "agent-1", Instruction: "agent-1 instruction",
+			Tools: []map[string]any{{"function_declarations": []any{map[string]any{"name": "get_weather", "description": "Get weather in a location"}}}},
+		}},
+		RootAgentID: "agent-1",
+	}
+}
+
+// Mirrors test_create_eval_run_data_source_evaluation_set.
+func TestRunsCreateAgentWire(t *testing.T) {
+	ctx, f, c := setup(t)
+	evalSet := res + "evaluationSets/111"
+	agent := "projects/123/locations/us-central1/reasoningEngines/456"
+	metrics := []evalsgo.Metric{
+		evalsgo.RunMetric("general_quality_v1", map[string]any{"predefined_metric_spec": map[string]any{"metric_spec_name": "general_quality_v1"}}),
+		evalsgo.Predefined(evalsgo.FinalResponseQuality),
+		evalsgo.RunMetric("llm_metric", map[string]any{"llm_based_metric_spec": map[string]any{"metric_prompt_template": "Evaluate the fluency."}}),
+		evalsgo.RunMetric("exact_match", map[string]any{"computation_based_metric_spec": map[string]any{"type": "EXACT_MATCH"}}),
+		evalsgo.RunMetric("exact_match_2", map[string]any{"computation_based_metric_spec": map[string]any{"type": "BLEU", "parameters": map[string]any{"use_effective_order": true}}}),
+	}
+	run, err := c.Runs.Create(ctx, evalsgo.FromEvaluationSet(evalSet), gcsDest, metrics,
+		evalsgo.WithDisplayName("test4"), evalsgo.WithAgentInfo(agentInfo()), evalsgo.WithAgent(agent),
+		evalsgo.WithLabels(map[string]string{"label1": "value1"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqs := f.requests()
+	// _get_default_prompt_template: GET the set, GET its first item (and its
+	// payload), then create the experiment, then the run.
+	if len(reqs) != 5 {
+		t.Fatalf("got %d requests: %+v", len(reqs), reqs)
+	}
+	wantReq(t, reqs[0], "GET", "evaluationSets/111", "")
+	wantReq(t, reqs[1], "GET", "evaluationItems/1", "")
+	wantReq(t, reqs[2], "GET", "/storage/v1/b/eval-bucket/o/items%2Frequest_1.json", "alt=media")
+	wantReq(t, reqs[3], "POST", "evaluationExperiments", "")
+	wantBody(t, reqs[3].Body, `{"displayName":"test4"}`)
+	wantReq(t, reqs[4], "POST", "evaluationRuns", "")
+	wantBody(t, reqs[4].Body, `{
+		"displayName":"test4",
+		"dataSource":{"evaluation_set":"`+evalSet+`"},
+		"evaluationConfig":{
+			"metrics":[
+				{"metric":"general_quality_v1","metricConfig":{"predefinedMetricSpec":{"metric_spec_name":"general_quality_v1"}}},
+				{"metric":"final_response_quality_v1","metricConfig":{"predefinedMetricSpec":{"metric_spec_name":"final_response_quality_v1"}}},
+				{"metric":"llm_metric","metricConfig":{"llmBasedMetricSpec":{"metric_prompt_template":"Evaluate the fluency."}}},
+				{"metric":"exact_match","metricConfig":{"computationBasedMetricSpec":{"type":"EXACT_MATCH"}}},
+				{"metric":"exact_match_2","metricConfig":{"computationBasedMetricSpec":{"type":"BLEU","parameters":{"use_effective_order":true}}}}],
+			"outputConfig":{"gcs_destination":{"output_uri_prefix":"`+gcsDest+`"}}},
+		"labels":{"label1":"value1","vertex-ai-evaluation-agent-engine-id":"456"},
+		"inferenceConfigs":{"agent-1":{
+			"agentRunConfig":{"agent_engine":"`+agent+`","user_simulator_config":{"max_turn":5}},
+			"agents":{"agent-1":{"agent_id":"agent-1","instruction":"agent-1 instruction","tools":[{"function_declarations":[{"name":"get_weather","description":"Get weather in a location"}]}]}},
+			"promptTemplate":{"prompt_template":"{prompt}"}}},
+		"evaluationExperiment":"`+res+`evaluationExperiments/exp-1"}`)
+	if run.State != evalsgo.RunStatePending || run.Labels["vertex-ai-evaluation-agent-engine-id"] != "456" {
+		t.Errorf("run = %+v", run)
+	}
+	if ic := run.InferenceConfigs["agent-1"]; ic.AgentRun == nil || ic.AgentRun.AgentEngine != agent || ic.AgentRun.UserSimulator.MaxTurn != 5 {
+		t.Errorf("decoded inference config = %+v", ic)
+	}
+	if s, ok := run.DataSource.EvaluationSet(); !ok || s != evalSet {
+		t.Errorf("data source = %v %v", s, ok)
+	}
+}
+
+// Mirrors test_create_eval_run_with_gemini_agent and the managed-agent
+// metric check.
+func TestRunsCreateGeminiAgentWire(t *testing.T) {
+	ctx, f, c := setup(t)
+	agent := "projects/model-evaluation-dev/locations/global/agents/test-agent-eval"
+	frq := evalsgo.RunMetric("final_response_quality_v1", map[string]any{"predefined_metric_spec": map[string]any{"metric_spec_name": "final_response_quality_v1"}})
+	_, err := c.Runs.Create(ctx, evalsgo.FromBigQuery("bq://p.d.t", evalsgo.BigQueryColumns{Prompt: "request"}), gcsDest, []evalsgo.Metric{frq},
+		evalsgo.WithDisplayName("test_gemini_agent"), evalsgo.WithAgentInfo(evalsgo.AgentInfo{Name: "gemini-agent"}),
+		evalsgo.WithAgent(agent), evalsgo.WithUserSimulator(evalsgo.UserSimulatorConfig{MaxTurn: 3}),
+		evalsgo.WithExperiment(res+"evaluationExperiments/exp-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.requests()); n != 1 { // no lookups for BigQuery, no experiment creation
+		t.Fatalf("got %d requests", n)
+	}
+	wantBody(t, f.last().Body, `{"displayName":"test_gemini_agent",
+		"dataSource":{"bigquery_request_set":{"uri":"bq://p.d.t","prompt_column":"request"}},
+		"evaluationConfig":{"metrics":[{"metric":"final_response_quality_v1","metricConfig":{"predefinedMetricSpec":{"metric_spec_name":"final_response_quality_v1"}}}],
+			"outputConfig":{"gcs_destination":{"output_uri_prefix":"`+gcsDest+`"}}},
+		"inferenceConfigs":{"gemini-agent":{"agentRunConfig":{"gemini_agent_config":{"gemini_agent":"`+agent+`"},"user_simulator_config":{"max_turn":3}}}},
+		"evaluationExperiment":"`+res+`evaluationExperiments/exp-1"}`)
+
+	if _, err := c.Runs.Create(ctx, evalsgo.FromEvaluationSet("s"), gcsDest, []evalsgo.Metric{evalsgo.Predefined(evalsgo.GeneralQuality)}, evalsgo.WithAgent(agent)); err == nil ||
+		!strings.Contains(err.Error(), "Managed Agent") {
+		t.Errorf("unsupported managed-agent metric: err = %v", err)
+	}
+	if n := len(f.requests()); n != 1 {
+		t.Errorf("invalid run sent requests")
+	}
+}
+
+func TestRunsCreateModelWire(t *testing.T) {
+	ctx, f, c := setup(t)
+	_, err := c.Runs.Create(ctx, evalsgo.FromBigQuery("bq://p.d.t", evalsgo.BigQueryColumns{}), gcsDest,
+		[]evalsgo.Metric{evalsgo.Predefined(evalsgo.GeneralQuality, evalsgo.WithVersion("v2")), evalsgo.Registered("my_custom_metric", res+"evaluationMetrics/6048")},
+		evalsgo.WithInferenceConfig("model_1", evalsgo.InferenceConfig{Model: "gemini-2.5-flash", PromptTemplate: evalsgo.InlineTemplate("Test the {prompt}")}),
+		evalsgo.WithLossAnalysisMetrics(evalsgo.Predefined(evalsgo.MultiTurnTaskSuccess)),
+		evalsgo.WithRedTeaming(evalsgo.RedTeamingConfig{AttackCategories: []string{"FINANCIAL_OR_CREDENTIAL_PHISHING"},
+			VulnerableTools: []evalsgo.VulnerableTool{{ToolName: "search_flights", JSONPaths: []string{"$.flights[0].description"}}}}),
+		evalsgo.WithCrossRegionModel(), evalsgo.WithEncryptionKey(kms), evalsgo.WithExperiment(res+"evaluationExperiments/exp-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := f.last().Body
+	if !strings.HasPrefix(b["displayName"].(string), "evaluation_run_") {
+		t.Errorf("display name = %v", b["displayName"])
+	}
+	delete(b, "displayName")
+	wantBody(t, b, `{
+		"dataSource":{"bigquery_request_set":{"uri":"bq://p.d.t"}},
+		"evaluationConfig":{
+			"metrics":[
+				{"metric":"general_quality_v2","metricConfig":{"predefinedMetricSpec":{"metric_spec_name":"general_quality_v2"}}},
+				{"metric":"my_custom_metric","metricResourceName":"`+res+`evaluationMetrics/6048"}],
+			"outputConfig":{"gcs_destination":{"output_uri_prefix":"`+gcsDest+`"}},
+			"lossAnalysisConfig":[{"metric":"multi_turn_task_success_v1","candidate":"model_1"}],
+			"allowCrossRegionModel":true},
+		"inferenceConfigs":{"model_1":{"model":"projects/my-project/locations/us-central1/publishers/google/models/gemini-2.5-flash","promptTemplate":{"prompt_template":"Test the {prompt}"}}},
+		"analysisConfigs":[{"red_teaming_analysis_config":{"attack_categories":["FINANCIAL_OR_CREDENTIAL_PHISHING"],"vulnerable_tools":[{"tool_name":"search_flights","json_paths":["$.flights[0].description"]}]}}],
+		"encryptionSpec":{"kms_key_name":"`+kms+`"},
+		"evaluationExperiment":"`+res+`evaluationExperiments/exp-1"}`)
+}
+
+func TestRunsCreateRejectsBeforeSending(t *testing.T) {
+	ctx, f, c := setup(t)
+	ds := evalsgo.FromEvaluationSet(res + "evaluationSets/111")
+	cases := map[string][]evalsgo.Option{
+		"agent info + inference": {evalsgo.WithAgentInfo(agentInfo()), evalsgo.WithInferenceConfig("c", evalsgo.InferenceConfig{Model: "gemini-2.5-flash"})},
+		"loss metrics + configs": {evalsgo.WithLossAnalysisMetrics(evalsgo.Predefined(evalsgo.Safety)), evalsgo.WithLossAnalysisConfigs(evalsgo.LossAnalysisConfig{Metric: "safety_v1"})},
+		"bad model":              {evalsgo.WithInferenceConfig("c", evalsgo.InferenceConfig{Model: "gpt-4o"})},
+		"loss multi-candidate": {evalsgo.WithInferenceConfig("a", evalsgo.InferenceConfig{Model: "gemini-2.5-flash"}),
+			evalsgo.WithInferenceConfig("b", evalsgo.InferenceConfig{Model: "gemini-2.5-pro"}), evalsgo.WithLossAnalysisMetrics(evalsgo.Predefined(evalsgo.Safety))},
+		"option for another call": {evalsgo.WithPageSize(3)},
+	}
+	for name, opts := range cases {
+		if _, err := c.Runs.Create(ctx, ds, gcsDest, nil, opts...); err == nil {
+			t.Errorf("%s: want error", name)
+		}
+	}
+	if _, err := c.Runs.Create(ctx, evalsgo.DataSource{}, gcsDest, nil); err == nil {
+		t.Error("zero data source: want error")
+	}
+	if _, err := c.Runs.Create(ctx, ds, gcsDest, []evalsgo.Metric{evalsgo.Predefined("coherence")}); err == nil {
+		t.Error("GCS-backed prebuilt metric: want error")
+	}
+	if n := len(f.requests()); n != 0 {
+		t.Errorf("invalid runs sent %d requests", n)
+	}
+}
+
+func TestRunsGetWire(t *testing.T) {
+	ctx, f, c := setup(t)
+	run, err := c.Runs.Get(ctx, res+"evaluationRuns/9", evalsgo.WithResultItems())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqs := f.requests()
+	wantReq(t, reqs[0], "GET", "evaluationRuns/9", "")
+	wantReq(t, reqs[1], "GET", "evaluationSets/555", "")
+	if len(run.ResultItems) != 2 || run.ResultItems[1].Result == nil {
+		t.Fatalf("result items = %+v", run.ResultItems)
+	}
+	if !run.Done() || run.Results.SummaryMetrics == nil {
+		t.Errorf("run = %+v", run)
+	}
+	uri, cols, ok := run.DataSource.BigQuery()
+	if !ok || uri != "bq://my-project.evals.requests" || cols.Prompt != "request" {
+		t.Errorf("data source = %q %+v %v", uri, cols, ok)
+	}
+	if tpl, _ := run.InferenceConfigs["candidate-1"].PromptTemplate.Inline(); tpl != "{prompt}" {
+		t.Errorf("template = %q", tpl)
+	}
+}
+
+// --- evaluate_instances -------------------------------------------------------------------
+
+func TestScoreWire(t *testing.T) {
+	ctx, f, c := setup(t)
+	// The reference sends ":evaluateInstances" relative to the location, so
+	// the core builds ".../locations/us-central1/:evaluateInstances".
+	res1, err := c.Score(ctx, evalsgo.BLEU(evalsgo.BLEUSpec{}, evalsgo.Pair{Prediction: "A fast brown fox.", Reference: "The quick brown fox."}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantReq(t, f.last(), "POST", ":evaluateInstances", "")
+	wantBody(t, f.last().Body, `{"bleuInput":{"instances":[{"prediction":"A fast brown fox.","reference":"The quick brown fox."}],"metric_spec":{}}}`)
+	if s, ok := res1.Scores(); !ok || len(s) != 1 || s[0] != 0.42 {
+		t.Errorf("scores = %v %v", s, ok)
+	}
+
+	if _, err := c.Score(ctx, evalsgo.ROUGE(evalsgo.ROUGESpec{Type: "rougeL"}, evalsgo.Pair{Prediction: "p", Reference: "r"})); err != nil {
+		t.Fatal(err)
+	}
+	wantBody(t, f.last().Body, `{"rougeInput":{"instances":[{"prediction":"p","reference":"r"}],"metric_spec":{"rouge_type":"rougeL"}}}`)
+
+	inst := `{"baseline_response": "Short summary.", "candidate_response": "A longer summary."}`
+	pr, err := c.Score(ctx, evalsgo.Pairwise("Which is better? {baseline_response} or {candidate_response}", inst), evalsgo.WithAutorater(evalsgo.AutoraterConfig{SamplingCount: 2}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantBody(t, f.last().Body, `{"pairwiseMetricInput":{"instance":{"json_instance":`+string(mustJSON(inst))+`},
+		"metric_spec":{"metric_prompt_template":"Which is better? {baseline_response} or {candidate_response}"}},
+		"autoraterConfig":{"sampling_count":2}}`)
+	if ch, ok := pr.PairwiseChoice(); !ok || ch != "CANDIDATE" {
+		t.Errorf("choice = %q", ch)
+	}
+
+	// Mirrors test_predefined_handler_sends_step_configs_and_cross_region_flag:
+	// t_metrics output is sent raw, so metric_spec_parameters is null.
+	m := evalsgo.Predefined("final_response_quality_v1", evalsgo.WithStepJudge("rubric_validation", evalsgo.AutoraterConfig{Model: "claude-sonnet-4-5"}))
+	sr, err := c.Score(ctx, evalsgo.MetricInstance(evalsgo.Instance{Prompt: "Hi", Response: "Hello!"}, m), evalsgo.WithCrossRegionModel())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantBody(t, f.last().Body, `{"metrics":[{"predefined_metric_spec":{"metric_spec_name":"final_response_quality_v1","metric_spec_parameters":null,
+		"step_autorater_configs":{"rubric_validation":{"autorater_model":"claude-sonnet-4-5"}}}}],
+		"instance":{"prompt":{"text":"Hi"},"response":{"text":"Hello!"}},"allowCrossRegionModel":true}`)
+	if s, ok := sr.Score(); !ok || s != 1 {
+		t.Errorf("score = %v %v", s, ok)
+	}
+
+	// Mirrors test_evaluation_with_interaction.
+	ia := evalsgo.Instance{Interaction: &evalsgo.InteractionSource{
+		Interaction: "projects/977012026409/locations/global/interactions/ChAz",
+		GeminiAgent: "projects/977012026409/locations/global/agents/test-agent-eval"}}
+	if _, err := c.Score(ctx, evalsgo.MetricInstance(ia, evalsgo.Predefined("multi_turn_task_success_v1"))); err != nil {
+		t.Fatal(err)
+	}
+	wantBody(t, f.last().Body, `{"metrics":[{"predefined_metric_spec":{"metric_spec_name":"multi_turn_task_success_v1","metric_spec_parameters":null}}],
+		"instance":{"interactionsDataSource":{"interaction":"projects/977012026409/locations/global/interactions/ChAz",
+		"gemini_agent_config":{"gemini_agent":"projects/977012026409/locations/global/agents/test-agent-eval"}}}}`)
+
+	// LLM metric: t_metrics llm_based_metric_spec; Other -> otherData.map_instance.
+	llm := evalsgo.LLM("Tone", "Rate the tone of {response}", evalsgo.WithJudgeModel("gemini-2.5-pro"), evalsgo.WithJudgeSamplingCount(4), evalsgo.WithRawOutput())
+	if _, err := c.Score(ctx, evalsgo.MetricInstance(evalsgo.Instance{Response: "Hey!", Other: map[string]string{"audience": "kids"}}, llm)); err != nil {
+		t.Fatal(err)
+	}
+	wantBody(t, f.last().Body, `{"metrics":[{"llm_based_metric_spec":{"metric_prompt_template":"Rate the tone of {response}",
+		"custom_output_format_config":{"return_raw_output":true},"judge_autorater_config":{"autorater_model":"gemini-2.5-pro","sampling_count":4}}}],
+		"instance":{"response":{"text":"Hey!"},"otherData":{"map_instance":{"audience":{"text":"kids"}}}}}`)
+
+	// Registered metrics go through metricSources (metric source handler).
+	if _, err := c.Score(ctx, evalsgo.MetricInstance(evalsgo.Instance{Response: "x"}, evalsgo.Registered("tone", res+"evaluationMetrics/42"))); err != nil {
+		t.Fatal(err)
+	}
+	wantBody(t, f.last().Body, `{"metricSources":[{"metric_resource_name":"`+res+`evaluationMetrics/42"}],"instance":{"response":{"text":"x"}}}`)
+
+	n := len(f.requests())
+	both := evalsgo.Instance{AgentData: map[string]any{"turns": []any{}}, Interaction: ia.Interaction}
+	if _, err := c.Score(ctx, evalsgo.MetricInstance(both, evalsgo.Predefined(evalsgo.Safety))); err == nil {
+		t.Error("agent data + interaction: want error")
+	}
+	second := evalsgo.WithRaw(func(b map[string]any) { b["metrics"] = append(b["metrics"].([]any), map[string]any{}) })
+	if _, err := c.Score(ctx, evalsgo.MetricInstance(evalsgo.Instance{Response: "x"}, evalsgo.Predefined(evalsgo.Safety)), second); err == nil {
+		t.Error("two metrics: want error")
+	}
+	if _, err := c.Score(ctx, evalsgo.ExactMatch()); err == nil {
+		t.Error("no instances: want error")
+	}
+	if _, err := c.Score(ctx, evalsgo.Pointwise("t", "{not json")); err == nil {
+		t.Error("invalid json instance: want error")
+	}
+	if _, err := c.Score(ctx, evalsgo.MetricInstance(evalsgo.Instance{}, evalsgo.RunMetric("x", nil))); err == nil {
+		t.Error("RunMetric in Score: want error")
+	}
+	if len(f.requests()) != n {
+		t.Error("invalid Score calls sent requests")
+	}
+}
+
+func mustJSON(s string) []byte { b, _ := json.Marshal(s); return b }
+
+// --- catalog, metric validation, errors ---------------------------------------------------
+
+// Mirrors TestPrebuiltMetricLoaderVersionPinning and _get_api_metric_spec_name.
+func TestPredefinedResolution(t *testing.T) {
+	cases := []struct {
+		m    evalsgo.Metric
+		want string
+	}{
+		{evalsgo.Predefined(evalsgo.GeneralQuality), "general_quality_v1"},
+		{evalsgo.Predefined(evalsgo.Safety), "safety_v1"},
+		{evalsgo.Predefined(evalsgo.FinalResponseMatch), "final_response_match_v2"},
+		{evalsgo.Predefined(evalsgo.Grounding), "grounding_v1"},
+		{evalsgo.Predefined(evalsgo.GeckoText2Video), "gecko_text2video_v1"},
+		{evalsgo.Predefined(evalsgo.Safety, evalsgo.WithVersion("v3")), "safety_v3"},
+		{evalsgo.Predefined("GENERAL_QUALITY", evalsgo.WithVersion("V2")), "general_quality_v2"},
+		{evalsgo.Predefined("general_quality_v2"), "general_quality_v2"},
+		{evalsgo.Predefined("multi_turn_task_success_v1"), "multi_turn_task_success_v1"},
+	}
+	for _, tc := range cases {
+		if got, ok := tc.m.SpecName(); !ok || got != tc.want {
+			t.Errorf("%s: SpecName() = %q, %v; want %q", tc.m.Name(), got, ok, tc.want)
+		}
+	}
+	for _, bad := range []evalsgo.Metric{
+		evalsgo.Predefined("coherence"), evalsgo.Predefined("fluency"),
+		evalsgo.Predefined(evalsgo.Safety, evalsgo.WithVersion("v2")),
+	} {
+		if s, ok := bad.SpecName(); ok {
+			t.Errorf("%s: SpecName() = %q, want not ok", bad.Name(), s)
+		}
+	}
+	if _, ok := evalsgo.LLM("x", "y").SpecName(); ok {
+		t.Error("LLM metric has no spec name")
+	}
+}
+
+func TestMetricValidation(t *testing.T) {
+	ctx, f, c := setup(t)
+	bad := map[string]evalsgo.Metric{
+		"zero":           {},
+		"blank template": evalsgo.LLM("x", "  "),
+		"sampling 0":     evalsgo.LLM("x", "t", evalsgo.WithJudgeSamplingCount(0)),
+		"sampling 33":    evalsgo.LLM("x", "t", evalsgo.WithJudgeSamplingCount(33)),
+		"no def":         evalsgo.CodeExecution("x", "return 1"),
+		"bad resource":   evalsgo.Registered("x", "evaluationMetrics/1"),
+		"wrong option":   evalsgo.LLM("x", "t", evalsgo.WithVersion("v2")),
+		"bad step":       evalsgo.Predefined(evalsgo.Safety, evalsgo.WithStepJudge("judge", evalsgo.AutoraterConfig{})),
+	}
+	for name, m := range bad {
+		if _, err := c.Score(ctx, evalsgo.MetricInstance(evalsgo.Instance{Response: "x"}, m)); err == nil {
+			t.Errorf("%s: want error", name)
+		}
+	}
+	if n := len(f.requests()); n != 0 {
+		t.Errorf("invalid metrics sent %d requests", n)
+	}
+}
+
+func TestErrorsWrapTransport(t *testing.T) {
+	ctx, f, c := setup(t)
+	f.override["GET evaluationMetrics/404"] = "!"
+	_, err := c.Metrics.Get(ctx, res+"evaluationMetrics/404")
+	var apiErr genai.APIError
+	if !errors.As(err, &apiErr) || apiErr.Code != 404 {
+		t.Fatalf("errors.As(genai.APIError) failed: %v", err)
+	}
+	var e *evalsgo.Error
+	if !errors.As(err, &e) || e.Op != "Metrics.Get" {
+		t.Fatalf("errors.As(*evalsgo.Error) failed: %v", err)
+	}
+	_, err = c.Sets.Get(ctx, "")
+	if !errors.As(err, &e) || e.Field != "name" {
+		t.Fatalf("validation error = %#v", err)
+	}
+}
+
+func TestPageAll(t *testing.T) {
+	ctx, f, c := setup(t)
+	f.override["GET evaluationSets"] = `{"evaluationSets":[{"name":"a"}],"nextPageToken":"t2"}`
+	page, err := c.Sets.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.override["GET evaluationSets"] = `{"evaluationSets":[{"name":"b"},{"name":"c"}]}`
+	var names []string
+	for s, err := range page.All(ctx) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, s.Name)
+	}
+	if strings.Join(names, ",") != "a,b,c" {
+		t.Errorf("names = %v", names)
+	}
+	if _, err := (&evalsgo.Page[evalsgo.EvaluationSet]{}).Next(ctx); err != evalsgo.ErrPageDone {
+		t.Errorf("Next on last page = %v", err)
+	}
+}
