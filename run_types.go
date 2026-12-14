@@ -163,6 +163,10 @@ type InferenceConfig struct {
 	Agents map[string]AgentConfig
 	// AgentRun configures running an agent.
 	AgentRun *AgentRunConfig
+	// HarborRun runs a coding agent on the Harbor tasks of the evaluation
+	// set. Runs.Create then requires WithServiceAccount and
+	// HarborRun.OutputURIPrefix.
+	HarborRun *HarborRunConfig
 }
 
 func (c InferenceConfig) wire() map[string]any {
@@ -179,6 +183,9 @@ func (c InferenceConfig) wire() map[string]any {
 	if c.Agents != nil {
 		m["agents"] = agentsWire(c.Agents)
 	}
+	if c.HarborRun != nil {
+		m["harborRunConfig"] = c.HarborRun.wire()
+	}
 	return m
 }
 
@@ -189,11 +196,12 @@ func (c *InferenceConfig) UnmarshalJSON(b []byte) error {
 		PromptTemplate *wirePromptTemplate    `json:"promptTemplate"`
 		AgentRunConfig *AgentRunConfig        `json:"agentRunConfig"`
 		Agents         map[string]AgentConfig `json:"agents"`
+		HarborRun      *HarborRunConfig       `json:"harborRunConfig"`
 	}
 	if err := lenientUnmarshal(b, &a); err != nil {
 		return err
 	}
-	*c = InferenceConfig{Model: a.Model, Agents: a.Agents, AgentRun: a.AgentRunConfig}
+	*c = InferenceConfig{Model: a.Model, Agents: a.Agents, AgentRun: a.AgentRunConfig, HarborRun: a.HarborRun}
 	if a.PromptTemplate != nil {
 		c.PromptTemplate = PromptTemplate{inline: a.PromptTemplate.PromptTemplate, gcsURI: a.PromptTemplate.GCSURI}
 	}
@@ -266,6 +274,210 @@ func (c AgentRunConfig) wire() map[string]any {
 		m["geminiAgentConfig"] = map[string]any{"gemini_agent": c.GeminiAgent}
 	}
 	return m
+}
+
+// HarborRunConfig runs a coding agent on the Harbor tasks of the evaluation
+// set in a sandboxed batch environment. The run must also set a service
+// account (WithServiceAccount); the Harbor tasks run as it.
+//
+// It is sent with snake_case keys inside "harborRunConfig", as the
+// reference's converter passes it through (D15). Unknown server fields are
+// dropped when decoding; EvaluationRun.Raw keeps them.
+type HarborRunConfig struct {
+	// CodingAgent is the coding agent to run.
+	CodingAgent *HarborCodingAgent
+	// BatchJob configures the VM that runs the Harbor tasks.
+	BatchJob *HarborBatchJobConfig
+	// OutputURIPrefix is the Cloud Storage folder the Harbor run writes its
+	// results to (agent trajectories in ATIF format, rewards, verifier
+	// output, run state), e.g. "gs://bucket/harbor-output". Required
+	// (wire: harbor_output_config.gcs_destination.output_uri_prefix).
+	OutputURIPrefix string
+}
+
+// HarborCodingAgent is a coding agent to run on the tasks of a Harbor
+// dataset.
+type HarborCodingAgent struct {
+	// Agent is the coding agent to run, e.g. "antigravity-cli".
+	Agent string
+	// Model is the model the coding agent calls:
+	// projects/{project}/locations/{location}/publishers/{google|anthropic}/models/{model}.
+	// The server rejects unsupported models and lists the supported ones.
+	Model string
+	// ModelConfig is the generation config of that model. nil sends none;
+	// a non-nil empty config sends an empty one, which the docs ask for
+	// when the model does not accept a thinking level.
+	ModelConfig *HarborModelConfig
+}
+
+// HarborModelConfig is the generation config of a Harbor coding agent's
+// model. The API supports only the thinking level, so nothing else is
+// exposed.
+type HarborModelConfig struct {
+	// ThinkingLevel, e.g. "LOW" or "HIGH" (thinking_config.thinking_level).
+	ThinkingLevel string
+}
+
+// HarborBatchJobConfig configures the VM that runs the Harbor tasks.
+type HarborBatchJobConfig struct {
+	// Network is the VM's network. When nil the VM uses the project's
+	// default network with an external IP address. To turn off internet
+	// access, set Network and Subnetwork and leave EnableInternetAccess
+	// false; the subnetwork must have Private Google Access.
+	Network *NetworkSpec
+}
+
+// NetworkSpec is the network of a VM.
+type NetworkSpec struct {
+	// EnableInternetAccess enables public internet access (default false).
+	EnableInternetAccess bool
+	// Network is projects/{project}/global/networks/{network}.
+	Network string
+	// Subnetwork is
+	// projects/{project}/regions/{region}/subnetworks/{subnetwork}.
+	Subnetwork string
+}
+
+func (h HarborRunConfig) wire() map[string]any {
+	m := map[string]any{}
+	if a := h.CodingAgent; a != nil {
+		am := map[string]any{}
+		if a.Agent != "" {
+			am["agent"] = a.Agent
+		}
+		if a.Model != "" {
+			am["agent_model"] = a.Model
+		}
+		if mc := a.ModelConfig; mc != nil {
+			cfg := map[string]any{}
+			if mc.ThinkingLevel != "" {
+				cfg["thinking_config"] = map[string]any{"thinking_level": mc.ThinkingLevel}
+			}
+			am["agent_model_config"] = cfg
+		}
+		m["coding_agent"] = am
+	}
+	if bj := h.BatchJob; bj != nil {
+		bm := map[string]any{}
+		if n := bj.Network; n != nil {
+			nm := map[string]any{}
+			if n.EnableInternetAccess {
+				nm["enable_internet_access"] = true
+			}
+			if n.Network != "" {
+				nm["network"] = n.Network
+			}
+			if n.Subnetwork != "" {
+				nm["subnetwork"] = n.Subnetwork
+			}
+			bm["network_spec"] = nm
+		}
+		m["batch_job_config"] = bm
+	}
+	if h.OutputURIPrefix != "" {
+		m["harbor_output_config"] = map[string]any{"gcs_destination": map[string]any{"output_uri_prefix": h.OutputURIPrefix}}
+	}
+	return m
+}
+
+// UnmarshalJSON reads the server form (camelCase or snake_case keys).
+func (h *HarborRunConfig) UnmarshalJSON(b []byte) error {
+	var a struct {
+		CodingAgent        *HarborCodingAgent    `json:"codingAgent"`
+		BatchJobConfig     *HarborBatchJobConfig `json:"batchJobConfig"`
+		HarborOutputConfig *wireOutputConfig     `json:"harborOutputConfig"`
+	}
+	if err := lenientUnmarshal(b, &a); err != nil {
+		return err
+	}
+	*h = HarborRunConfig{CodingAgent: a.CodingAgent, BatchJob: a.BatchJobConfig}
+	if o := a.HarborOutputConfig; o != nil && o.GCSDestination != nil {
+		h.OutputURIPrefix = o.GCSDestination.OutputURIPrefix
+	}
+	return nil
+}
+
+type wireOutputConfig struct {
+	GCSDestination *wireGCSDestination `json:"gcsDestination"`
+}
+
+func (w *wireOutputConfig) UnmarshalJSON(b []byte) error {
+	type alias wireOutputConfig
+	return lenientUnmarshal(b, (*alias)(w))
+}
+
+type wireGCSDestination struct {
+	OutputURIPrefix string `json:"outputUriPrefix"`
+}
+
+func (w *wireGCSDestination) UnmarshalJSON(b []byte) error {
+	type alias wireGCSDestination
+	return lenientUnmarshal(b, (*alias)(w))
+}
+
+// UnmarshalJSON reads the server form (camelCase or snake_case keys).
+func (a *HarborCodingAgent) UnmarshalJSON(b []byte) error {
+	var w struct {
+		Agent            string             `json:"agent"`
+		AgentModel       string             `json:"agentModel"`
+		AgentModelConfig *HarborModelConfig `json:"agentModelConfig"`
+	}
+	if err := lenientUnmarshal(b, &w); err != nil {
+		return err
+	}
+	*a = HarborCodingAgent{Agent: w.Agent, Model: w.AgentModel, ModelConfig: w.AgentModelConfig}
+	return nil
+}
+
+// UnmarshalJSON reads the server form of a generation config; fields other
+// than the thinking level are dropped (EvaluationRun.Raw keeps them).
+func (c *HarborModelConfig) UnmarshalJSON(b []byte) error {
+	var w struct {
+		ThinkingConfig *wireThinkingConfig `json:"thinkingConfig"`
+	}
+	if err := lenientUnmarshal(b, &w); err != nil {
+		return err
+	}
+	*c = HarborModelConfig{}
+	if w.ThinkingConfig != nil {
+		c.ThinkingLevel = w.ThinkingConfig.ThinkingLevel
+	}
+	return nil
+}
+
+type wireThinkingConfig struct {
+	ThinkingLevel string `json:"thinkingLevel"`
+}
+
+func (w *wireThinkingConfig) UnmarshalJSON(b []byte) error {
+	type alias wireThinkingConfig
+	return lenientUnmarshal(b, (*alias)(w))
+}
+
+// UnmarshalJSON reads the server form (camelCase or snake_case keys).
+func (c *HarborBatchJobConfig) UnmarshalJSON(b []byte) error {
+	var w struct {
+		NetworkSpec *NetworkSpec `json:"networkSpec"`
+	}
+	if err := lenientUnmarshal(b, &w); err != nil {
+		return err
+	}
+	*c = HarborBatchJobConfig{Network: w.NetworkSpec}
+	return nil
+}
+
+// UnmarshalJSON reads the server form (camelCase or snake_case keys).
+func (n *NetworkSpec) UnmarshalJSON(b []byte) error {
+	var w struct {
+		EnableInternetAccess bool   `json:"enableInternetAccess"`
+		Network              string `json:"network"`
+		Subnetwork           string `json:"subnetwork"`
+	}
+	if err := lenientUnmarshal(b, &w); err != nil {
+		return err
+	}
+	*n = NetworkSpec(w)
+	return nil
 }
 
 // SessionInput initializes the session an agent runs in during agent

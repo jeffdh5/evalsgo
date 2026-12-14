@@ -98,6 +98,8 @@ Gemini Enterprise Agent Platform mode"). Paths are relative to
   rubric_validation.
 - UserSimulatorConfig.max_turn default 5 (SDK).
 - SessionInput: user_id, state (wire `sessionState`); app_name local-only, never sent (41d1c1610).
+- (b9fe3278f) EvaluationRunInferenceConfig.harbor_run_config {coding_agent{agent, agent_model, agent_model_config (GenerationConfig: only thinking_config.thinking_level supported; empty config for models without a thinking level)}, batch_job_config{network_spec{enable_internet_access (default false), network, subnetwork}}, harbor_output_config (OutputConfig, "Required.")}; wire `harborRunConfig`, value passed through as is. If set, the run must set `service_account`.
+- (b9fe3278f) EvaluationRun.service_account (response field `serviceAccount`); not in the create-run request converter.
 
 ## Mutually exclusive pairs
 

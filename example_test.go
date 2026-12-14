@@ -1287,6 +1287,63 @@ func ExampleSessionInput() {
 	// Output: user1 gold
 }
 
+func ExampleHarborRunConfig() {
+	cfg := evalsgo.InferenceConfig{HarborRun: &evalsgo.HarborRunConfig{
+		CodingAgent:     &evalsgo.HarborCodingAgent{Agent: "antigravity-cli"},
+		OutputURIPrefix: "gs://bucket/harbor-output",
+	}}
+	fmt.Println(cfg.HarborRun.CodingAgent.Agent, cfg.HarborRun.OutputURIPrefix)
+	// Output: antigravity-cli gs://bucket/harbor-output
+}
+
+func ExampleHarborCodingAgent() {
+	a := evalsgo.HarborCodingAgent{
+		Agent:       "antigravity-cli",
+		Model:       "projects/my-project/locations/global/publishers/google/models/gemini-2.5-pro",
+		ModelConfig: &evalsgo.HarborModelConfig{ThinkingLevel: "HIGH"},
+	}
+	fmt.Println(a.Agent, a.ModelConfig.ThinkingLevel)
+	// Output: antigravity-cli HIGH
+}
+
+func ExampleHarborModelConfig() {
+	// A model that does not accept a thinking level gets an empty config.
+	a := evalsgo.HarborCodingAgent{Agent: "antigravity-cli", ModelConfig: &evalsgo.HarborModelConfig{}}
+	fmt.Printf("%q\n", a.ModelConfig.ThinkingLevel)
+	// Output: ""
+}
+
+func ExampleHarborBatchJobConfig() {
+	// No internet access: a custom network and subnetwork (with Private
+	// Google Access), EnableInternetAccess left false.
+	bj := evalsgo.HarborBatchJobConfig{Network: &evalsgo.NetworkSpec{
+		Network:    "projects/my-project/global/networks/my-network",
+		Subnetwork: "projects/my-project/regions/us-central1/subnetworks/my-subnetwork",
+	}}
+	fmt.Println(bj.Network.EnableInternetAccess)
+	// Output: false
+}
+
+func ExampleNetworkSpec() {
+	n := evalsgo.NetworkSpec{EnableInternetAccess: true, Network: "projects/my-project/global/networks/my-network"}
+	fmt.Println(n.EnableInternetAccess, n.Network)
+	// Output: true projects/my-project/global/networks/my-network
+}
+
+func ExampleWithServiceAccount() {
+	ctx, f, c := demo()
+	defer f.Close()
+	run, err := c.Runs.Create(ctx, evalsgo.FromEvaluationSet("harbor-set"), "gs://b/out", nil,
+		evalsgo.WithInferenceConfig("coding-agent", evalsgo.InferenceConfig{HarborRun: &evalsgo.HarborRunConfig{
+			CodingAgent:     &evalsgo.HarborCodingAgent{Agent: "antigravity-cli"},
+			OutputURIPrefix: "gs://b/harbor-output",
+		}}),
+		evalsgo.WithServiceAccount("eval-runner@my-project.iam.gserviceaccount.com"))
+	check(err)
+	fmt.Println(run.InferenceConfigs["coding-agent"].HarborRun.CodingAgent.Agent)
+	// Output: antigravity-cli
+}
+
 func ExampleUserSimulatorConfig() {
 	u := evalsgo.UserSimulatorConfig{ModelName: "gemini-2.5-flash", MaxTurn: 6}
 	fmt.Println(u.ModelName, u.MaxTurn)

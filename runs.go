@@ -30,7 +30,11 @@ const defaultCandidate = "candidate-1"
 // Accepts WithDisplayName, WithExperiment, WithAgent, WithAgentInfo,
 // WithUserSimulator, WithInferenceConfig, WithLabels,
 // WithLossAnalysisMetrics, WithLossAnalysisConfigs, WithRedTeaming,
-// WithEncryptionKey, WithCrossRegionModel and WithRaw.
+// WithEncryptionKey, WithServiceAccount, WithCrossRegionModel and WithRaw.
+//
+// An inference config with HarborRun needs WithServiceAccount and
+// HarborRun.OutputURIPrefix; both are checked before anything is sent
+// (WithoutValidation skips the check, e.g. when WithRaw sets them).
 func (r *Runs) Create(ctx context.Context, data DataSource, dest string, metrics []Metric, opts ...Option) (*EvaluationRun, error) {
 	const op = opRunsCreate
 	cc, err := collect(op, opts)
@@ -49,6 +53,11 @@ func (r *Runs) Create(ctx context.Context, data DataSource, dest string, metrics
 	dataWire, err := data.wire(op)
 	if err != nil {
 		return nil, err
+	}
+	if !cc.noValidate {
+		if err := validateHarbor(op, cc); err != nil {
+			return nil, err
+		}
 	}
 
 	agentInfo := AgentInfo{}
@@ -203,6 +212,9 @@ func (r *Runs) Create(ctx context.Context, data DataSource, dest string, metrics
 	if cc.encryptionKey != "" {
 		body["encryptionSpec"] = map[string]any{"kms_key_name": cc.encryptionKey}
 	}
+	if cc.serviceAcct != "" {
+		body["serviceAccount"] = cc.serviceAcct
+	}
 	resp, err := r.c.send(ctx, op, http.MethodPost, "evaluationRuns", body, cc, nil)
 	if err != nil {
 		return nil, err
@@ -217,6 +229,25 @@ func decodeRun(op string, m map[string]any) (*EvaluationRun, error) {
 	}
 	out.raw = m
 	return out, nil
+}
+
+// validateHarbor checks the documented Harbor requirements (D69): an
+// inference config with a Harbor run needs the run's service account and
+// the Harbor output folder.
+func validateHarbor(op string, cc *callConfig) error {
+	for _, k := range cc.inferenceOrder {
+		h := cc.inference[k].HarborRun
+		if h == nil {
+			continue
+		}
+		if h.OutputURIPrefix == "" {
+			return invalid(op, fmt.Sprintf("inferenceConfigs[%q].HarborRun.OutputURIPrefix", k), "is required when HarborRun is set")
+		}
+		if cc.serviceAcct == "" {
+			return invalid(op, "WithServiceAccount", "is required when inference config %q sets HarborRun", k)
+		}
+	}
+	return nil
 }
 
 func validateManagedAgentMetrics(op, agent string, metrics []Metric) error {

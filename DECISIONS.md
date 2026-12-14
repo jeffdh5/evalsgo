@@ -25,8 +25,10 @@ Format per the go-sdk-taste skill (v2). A human edits `status: agent` to
 - **D61** get_import_evaluation_set_operation is `Sets.GetImportOperation(ctx, name)` returning the existing `*Operation` handle (sync 5f33314b8).
 - **D62** Typed import result is an `Operation.ImportedSet() (string, bool)` accessor; `Response` stays an untyped map (revisits D8, sync 5f33314b8).
 - **D64** `AgentRunConfig.SessionInput` changes from a wire map to a typed `*SessionInput{UserID, State}` (breaking field type, sync 41d1c1610).
+- **D68** Harbor run config is typed (`InferenceConfig.HarborRun *HarborRunConfig`), not Raw-only; revises D49 for this field (sync b9fe3278f).
+- **D69** New `WithServiceAccount` option on Runs.Create although the reference's create request cannot send `service_account`; Harbor requirements checked before sending (sync b9fe3278f).
 
-Total decisions: 67 (D1–D67), plus 18 surprises (S1–S18).
+Total decisions: 70 (D1–D70), plus 19 surprises (S1–S19).
 
 ---
 
@@ -62,7 +64,7 @@ Total decisions: 67 (D1–D67), plus 18 surprises (S1–S18).
 
 ### D49: Fields not typed (reachable via WithRaw / Raw())
 - options: A) type everything B) type the common path, raw for the rest
-- pick: B — (41d1c1610: AgentRunConfig.session_input is now typed, see D64) untyped: EvaluationRunInferenceConfig.agent_config (EvaluationRunAgentConfig), EvaluationRunConfig.autorater_config / prompt_template, EvaluationRun.evaluationConfig / analysisConfigs / evaluation_set_snapshot details, HarborTask/HarborDataset, comet/metricx results, multimodal InstanceData.contents and content_map_instance, rubric_enhanced_contents
+- pick: B — (41d1c1610: AgentRunConfig.session_input is now typed, see D64; b9fe3278f: EvaluationRunInferenceConfig.harbor_run_config and EvaluationRun.service_account are typed, see D68–D70) untyped: EvaluationRunInferenceConfig.agent_config (EvaluationRunAgentConfig), EvaluationRunConfig.autorater_config / prompt_template, EvaluationRun.evaluationConfig / analysisConfigs / evaluation_set_snapshot details, HarborTask/HarborDataset, comet/metricx results, multimodal InstanceData.contents and content_map_instance, rubric_enhanced_contents
 - confidence: med
 - blast radius: public-api
 - status: agent — needs-human
@@ -529,6 +531,29 @@ Total decisions: 67 (D1–D67), plus 18 surprises (S1–S18).
 - blast radius: behavior
 - status: agent
 
+## N. Sync b9fe3278f (Harbor run config + run service account)
+
+### D68: Typed or Raw-only Harbor run config
+- options: A) typed `InferenceConfig.HarborRun *HarborRunConfig{CodingAgent *HarborCodingAgent, BatchJob *HarborBatchJobConfig{Network *NetworkSpec}, OutputURIPrefix}`, sent and decoded B) Raw()/WithRaw only, per D49's second-tier list (Harbor was listed there for HarborTask/HarborDataset)
+- pick: A — why: the reference now has dedicated types and converter support for it, and its only tests (oracle: TestGetEvaluationRun) assert the typed parse; it sits next to `AgentRun`, which is typed, so the name `HarborRun` follows that precedent. Nesting mirrors the reference (batch_job_config → network_spec) so a future VM setting has a home without a breaking change. Decoding accepts camel and snake keys per level (D47); unknown fields (incl. `rawAgentTrajectoryDestination` next to it) are dropped from the typed view, as the reference test demands, and stay in `Raw()`. Sent with snake_case nested keys because the reference converter copies the value as is (D15). Validation of `agent_model` format/support is left to the server (doc: "the error lists the supported models").
+- confidence: med
+- blast radius: public-api
+- status: agent — needs-human
+
+### D69: Service account on create + Harbor pre-send checks
+- options: A) `WithServiceAccount(email)` on Runs.Create (top-level `serviceAccount`), plus pre-send checks: HarborRun needs a service account and `OutputURIPrefix`; checks run before experiment auto-creation and are skipped by WithoutValidation (so WithRaw can supply the fields) B) no option; post-hook body check, caller sets `serviceAccount` via WithRaw (exactly the reference's surface) C) no option, no check (server-side only)
+- pick: A — why: the docs say a run with harbor_run_config "must set service_account" and the output config is "Required." → R19 pre-send checks; but the reference's create converter has no `service_account`, so under B every Harbor run would need WithRaw for a required field (S19). A adds one option for a documented API field rather than business logic. Pre-send (not post-hook) so a failed check does not leave an auto-created experiment behind (D33); WithoutValidation's doc now names this exception to "Go argument checks still run". The service account is not otherwise validated (format left to the server) and is allowed without Harbor (the field is general).
+- confidence: med
+- blast radius: public-api
+- status: agent — needs-human
+
+### D70: Shapes of the two genai-typed Harbor fields
+- options: A) `agent_model_config` → `*HarborModelConfig{ThinkingLevel string}` (nil = unset, non-nil empty = `{}`); `harbor_output_config` → `OutputURIPrefix string` (wire `{gcs_destination:{output_uri_prefix}}`) B) `map[string]any` in wire form for both, per D48
+- pick: A — why: R22 (docs: "Only thinking_config.thinking_level is supported", other fields make creation fail, so nothing else is exposed); the docs ask for an empty config for models without a thinking level, so a pointer keeps "unset" and "empty" apart; the output doc says "The Cloud Storage folder", and Runs.Create already flattens its own OutputConfig to a `dest` prefix string. Thinking level is a plain string (no genai type in signatures, R24/D48). Other generation-config or output-config fields returned by the server are only in `Raw()`.
+- confidence: med
+- blast radius: public-api
+- status: agent
+
 ## Surprises (reference behavior worth a look)
 
 - **S1** `_CustomCodeExecutionSpec_to_vertex` maps `remote_custom_function` to the snake key `evaluation_function` while `evaluation_function` becomes `evaluationFunction`. Mirrored.
@@ -549,3 +574,4 @@ Total decisions: 67 (D1–D67), plus 18 surprises (S1–S18).
 - **S17** (41d1c1610) Before this commit the reference sent the whole `agentRunConfig` with snake_case keys (`agent_engine`, `session_input.state`) so `state` never reached the API field `session_state` (the commit subject calls this a fix; whether the server rejected or ignored it is not recorded); auto-built agent configs were affected only in key casing, which the API accepts. Now the keys are camelCase but the nested user-simulator and Gemini-agent values still go out snake_case (mixed casing within one object).
 - **S16** (5f33314b8) `get_import_evaluation_set_operation` accepts any operation name and does not check that it is an import: a delete operation's name decodes into an ImportEvaluationSetOperation with `response` None. Go behaves the same (`ImportedSet` ok=false). The reference's replay helper caps polling at 60 × 5 s; Go's `Wait` has no cap and relies on ctx (D54, unchanged).
 - **S18** (b552013dc) The reference's eval retry set (408, 409, 429, 499, 500, 502, 503, 504, 529) differs from core's default HTTP retry set (408, 429, 500, 502, 503, 504, 529): 409 Aborted and 499 Cancelled are retried only by the eval helpers. Irrelevant in-slice (D67), but worth knowing if client-side evaluate is ever ported.
+- **S19** (b9fe3278f) The docs require `service_account` on any run whose inference config sets `harbor_run_config`, but the reference's create-run request converter (and `create_evaluation_run` signature) has no `service_account`: it is read from responses only. Through the reference SDK a Harbor run can only be created by bypassing the converter. Go adds `WithServiceAccount` (D69). Also, `harbor_run_config` is copied as is, so its nested keys go out snake_case (D15) and the response side needed a special strip of unknown keys inside the `inference_configs` dict values; Go's decoder ignores unknown fields natively.

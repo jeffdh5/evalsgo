@@ -1,27 +1,36 @@
-# Sync notes: b552013dc (from 0baa7b2d3)
+# Sync notes: b9fe3278f (from b552013dc)
 
 ## Change summary (language-neutral)
-- Behavior: HTTP status 529 (Overloaded) joins the set of status codes the evaluation helpers treat as transient and retry with exponential backoff plus jitter (set is now 408, 409, 429, 499, 500, 502, 503, 504, 529).
-- The per-metric retry wrapper now uses the shared backoff helper instead of its own copy; attempt count (5), backoff formula (2^attempt + up to 1 s jitter), fail-fast on non-retryable codes and no wait after the last attempt are unchanged.
-- Scope: the retry wrapper and the code set are used only by client-side metric computation (the local evaluate flow), inference and agent runs. Direct API calls (evaluate instances, CRUD on sets/items/runs/experiments/metrics) are not wrapped.
-- Wire format, types, defaults: no change.
-- Reference tests (oracle): retry on a 503 or 529 server error then success; 529 classified retryable alongside 429/503, while 400/403/404 are not.
+- Types: an inference config of an evaluation run gains an optional Harbor run config: a coding agent (agent name, the model it calls, and that model's generation settings, of which only the thinking level is supported; an empty config for models without a thinking level), VM settings (network settings: internet access flag defaulting to false, network, subnetwork), and a Cloud Storage output folder (documented as required).
+- Types: an evaluation run gains a service account (the identity the run uses; Harbor tasks run as it). Documented as required when any inference config sets a Harbor run config.
+- Wire format: request inference configs send `harborRunConfig`, with the nested value copied as given (nested keys snake_case); responses read `harborRunConfig` and the run's `serviceAccount`. The create-run request has no service account field in the reference.
+- Behavior: when reading a run, unknown fields inside each inference config (including inside the Harbor config, and siblings such as a raw trajectory destination) are dropped instead of failing validation.
+- Defaults: none changed.
 
 ## What it means for Go
-- No production code change. Every path that uses the reference's retry set is out of slice (D17). In-slice calls keep core's retries (R15): go-genai's default retryable codes already include 529, applied when the caller sets `HTTPOptions.RetryOptions` on the client config.
-- A test pins that claim for Score: with retry options, 503 and 529 are retried and succeed; without them the error reaches the caller once and unwraps to `genai.APIError` with that code.
-- Judgment recorded in D67; S18 notes the reference's eval set vs core's default set (409/499).
+- `InferenceConfig.HarborRun *HarborRunConfig` with `HarborCodingAgent`, `HarborModelConfig{ThinkingLevel}`, `HarborBatchJobConfig{Network}`, `NetworkSpec`; sent snake_case (D15), decoded camel or snake; unknown fields ignored by the decoder, kept in `Raw()` (D68, D70).
+- `EvaluationRun.ServiceAccount` decoded from `serviceAccount`.
+- New `WithServiceAccount(email)` for Runs.Create (top-level `serviceAccount`), since the documented requirement could not otherwise be met without WithRaw (D69, S19).
+- Pre-send checks (R19): HarborRun needs `OutputURIPrefix` and WithServiceAccount; they run before experiment auto-creation; WithoutValidation skips them so WithRaw can supply the fields (doc of WithoutValidation updated).
 
 ## Files changed
-- `wire_test.go`: new test + imports (fmt, net/http, net/http/httptest).
-- `DECISIONS.md` (D67, S18, totals), `UPSTREAM.md`, `SYNC_NOTES.md`.
+- `run_types.go`: Harbor types, wire/decoding, `InferenceConfig.HarborRun`.
+- `types.go`: `EvaluationRun.ServiceAccount`.
+- `options.go`: `WithServiceAccount`, callConfig field, WithoutValidation doc.
+- `runs.go`: `validateHarbor`, `serviceAccount` in the body, Create doc.
+- `wire_test.go`, `example_test.go`: tests and examples.
+- `DECISIONS.md` (D68–D70, S19, D49 note, needs-human list, totals), `API.md`, `INVENTORY.md`, `UPSTREAM.md`, `SYNC_NOTES.md`.
 
 ## Tests added
-- `TestScoreRetriesOverloaded` (oracle: test_call_with_retry_retries_on_server_error[503, 529], TestInferenceRetry 529 case).
+- `TestRunsGetHarborFields` (oracle: test_get_evaluation_run_parses_harbor_fields).
+- `TestRunsGetHarborDropsUnknownFields` (oracle: test_get_evaluation_run_drops_raw_agent_trajectory_destination, test_get_evaluation_run_drops_unknown_harbor_run_config_fields).
+- `TestRunsCreateHarborWire` (request shape from `_EvaluationRunInferenceConfig_to_vertex`; empty model config sent as `{}`).
+- `TestRunsCreateHarborRequirements` (pre-send checks, no request sent; WithoutValidation + WithRaw path; service account without Harbor).
+- Examples: `ExampleHarborRunConfig`, `ExampleHarborCodingAgent`, `ExampleHarborModelConfig`, `ExampleHarborBatchJobConfig`, `ExampleNetworkSpec`, `ExampleWithServiceAccount`.
 
 ## New ledger entries
-- D67 (agent, high confidence, not needs-human). Surprise S18. Totals: 67 decisions, 18 surprises.
+- D68 (typed Harbor config, needs-human), D69 (WithServiceAccount + pre-send checks, needs-human), D70 (thinking-level-only model config, flattened output prefix). Surprise S19. Totals: 70 decisions, 19 surprises.
 
 ## Skipped
-- Porting `_call_with_retry` / `_get_retry_backoff` and the eval retryable-code constant: their only callers (client-side evaluate metric handlers, run_inference, agent runs) are out of slice (D17), and R15 forbids a second retry layer over core.
-- Reference test refactors that only touch the out-of-slice retry helper (shared backoff function, log messages).
+- The reference's `_from_response` workaround that strips extra fields inside inference-config dict values: Go's JSON decoding already ignores unknown fields, so nothing to port (pinned by test).
+- Client-side validation of `agent_model` format/supported models and of the service account format: the docs say the server rejects and lists supported values; no documented client rule.

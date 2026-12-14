@@ -18,6 +18,7 @@ type callConfig struct {
 	metadata      map[string]any
 	mergeStrategy MergeStrategy
 	encryptionKey string
+	serviceAcct   string
 	overwrite     *string
 	updateMask    []string
 
@@ -162,6 +163,15 @@ func WithEncryptionKey(kmsKeyName string) Option {
 	return Option{"WithEncryptionKey", []string{opSetsCreate, opRunsCreate, opMetricCreate}, func(c *callConfig) { c.encryptionKey = kmsKeyName }}
 }
 
+// WithServiceAccount sets the service account the evaluation run uses to
+// access Google Cloud resources (serviceAccount, e.g.
+// "eval-runner@my-project.iam.gserviceaccount.com"). Required when an
+// inference config sets HarborRun; the Harbor tasks run as it. Accepted by
+// Runs.Create.
+func WithServiceAccount(email string) Option {
+	return Option{"WithServiceAccount", []string{opRunsCreate}, func(c *callConfig) { c.serviceAcct = email }}
+}
+
 // WithPageSize sets the page size of a list call. Accepted by all List calls.
 func WithPageSize(n int) Option {
 	return Option{"WithPageSize", []string{opSetsList, opExpList, opMetricList}, func(c *callConfig) { c.pageSize = n }}
@@ -208,7 +218,9 @@ func WithRaw(hook func(body map[string]any)) Option {
 
 // WithoutValidation skips the request-body checks that otherwise run after
 // WithRaw hooks (for example "exactly one import source"). Input checks on Go
-// arguments still run. Accepted by every call.
+// arguments still run, except Runs.Create's Harbor requirements (service
+// account, Harbor output folder), which a WithRaw hook may supply. Accepted
+// by every call.
 func WithoutValidation() Option {
 	return Option{"WithoutValidation", allOps, func(c *callConfig) { c.noValidate = true }}
 }

@@ -279,6 +279,9 @@ type EvaluationRun struct {
 	// InferenceConfigs maps candidate names to their inference config.
 	InferenceConfigs map[string]InferenceConfig `json:"inferenceConfigs,omitempty"`
 	EncryptionSpec   *EncryptionSpec            `json:"encryptionSpec,omitempty"`
+	// ServiceAccount is the service account the run uses to access Google
+	// Cloud resources; Harbor tasks run as it.
+	ServiceAccount string `json:"serviceAccount,omitempty"`
 	// ResultItems is filled by Runs.Get with WithResultItems.
 	ResultItems []*EvaluationItem `json:"-"`
 

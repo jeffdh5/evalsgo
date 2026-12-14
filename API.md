@@ -49,8 +49,10 @@
 - `PromptTemplate`; `InlineTemplate(t)`, `TemplateFromGCS(uri)`; `Inline()`, `GCSURI()` — R4, R12, D20
 - `InferenceConfig`, `AgentRunConfig`, `UserSimulatorConfig`, `AgentInfo`, `AgentConfig` — D48
 - `SessionInput{UserID, State}` (`AgentRunConfig.SessionInput`; wire `sessionInput{userId, sessionState}`, no app_name) — D64, D65
+- `HarborRunConfig{CodingAgent, BatchJob, OutputURIPrefix}` (`InferenceConfig.HarborRun`), `HarborCodingAgent{Agent, Model, ModelConfig}`, `HarborModelConfig{ThinkingLevel}`, `HarborBatchJobConfig{Network}`, `NetworkSpec{EnableInternetAccess, Network, Subnetwork}` — D68, D70
+- `WithServiceAccount(email)` (Runs.Create; required with HarborRun, checked before sending) — R19, D69
 - `LossAnalysisConfig`, `RedTeamingConfig`, `VulnerableTool`
-- `EvaluationRun{..., DataSource, Results, InferenceConfigs, ResultItems}`, `Raw()`, `Done()`; `RunResults`; `RunState` — R11, R14
+- `EvaluationRun{..., DataSource, Results, InferenceConfigs, ServiceAccount, ResultItems}`, `Raw()`, `Done()`; `RunResults`; `RunState` — R11, R14
 
 ## Experiments
 - `(*Experiments).Create(ctx, opts...)`, `Get(ctx, name, opts...)`, `List(ctx, opts...)`, `Update(ctx, name, opts...)`, `Delete(ctx, name, opts...) (*Operation, error)` — R1, R2, D12

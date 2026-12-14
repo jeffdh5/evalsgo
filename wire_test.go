@@ -682,6 +682,157 @@ func TestRunsGetWire(t *testing.T) {
 	}
 }
 
+// Harbor run config + service account (sync b9fe3278f). Oracle:
+// TestGetEvaluationRun in test_evals.py.
+const (
+	harborSA      = "eval-runner@my-project.iam.gserviceaccount.com"
+	harborModel   = "projects/my-project/locations/global/publishers/google/models/gemini-model"
+	harborNet     = "projects/my-project/global/networks/my-network"
+	harborSubnet  = "projects/my-project/regions/us-central1/subnetworks/my-subnetwork"
+	harborRunPath = "evaluationRuns/456"
+)
+
+func getHarborRun(t *testing.T, resp string) *evalsgo.EvaluationRun {
+	t.Helper()
+	ctx, f, c := setup(t)
+	f.override["GET "+harborRunPath] = resp
+	run, err := c.Runs.Get(ctx, "projects/123/locations/us-central1/evaluationRuns/456")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return run
+}
+
+func TestRunsGetHarborFields(t *testing.T) {
+	run := getHarborRun(t, `{"name":"projects/123/locations/us-central1/evaluationRuns/456",
+		"serviceAccount":"`+harborSA+`",
+		"inferenceConfigs":{"coding-agent":{"harborRunConfig":{
+			"codingAgent":{"agent":"antigravity-cli","agentModel":"`+harborModel+`",
+				"agentModelConfig":{"thinkingConfig":{"thinkingLevel":"HIGH"}}},
+			"batchJobConfig":{"networkSpec":{"network":"`+harborNet+`","subnetwork":"`+harborSubnet+`"}},
+			"harborOutputConfig":{"gcsDestination":{"outputUriPrefix":"gs://bucket/harbor-output"}}}}}}`)
+	if run.ServiceAccount != harborSA {
+		t.Errorf("service account = %q", run.ServiceAccount)
+	}
+	want := map[string]evalsgo.InferenceConfig{"coding-agent": {HarborRun: &evalsgo.HarborRunConfig{
+		CodingAgent: &evalsgo.HarborCodingAgent{Agent: "antigravity-cli", Model: harborModel,
+			ModelConfig: &evalsgo.HarborModelConfig{ThinkingLevel: "HIGH"}},
+		BatchJob:        &evalsgo.HarborBatchJobConfig{Network: &evalsgo.NetworkSpec{Network: harborNet, Subnetwork: harborSubnet}},
+		OutputURIPrefix: "gs://bucket/harbor-output",
+	}}}
+	if !reflect.DeepEqual(run.InferenceConfigs, want) {
+		t.Errorf("inference configs = %s\nwant %s", canon(t, run.InferenceConfigs), canon(t, want))
+	}
+}
+
+func TestRunsGetHarborDropsUnknownFields(t *testing.T) {
+	want := map[string]evalsgo.InferenceConfig{"coding-agent": {HarborRun: &evalsgo.HarborRunConfig{
+		CodingAgent: &evalsgo.HarborCodingAgent{Agent: "antigravity-cli"}}}}
+	for name, resp := range map[string]string{
+		// test_get_evaluation_run_drops_raw_agent_trajectory_destination
+		"rawAgentTrajectoryDestination": `{"name":"n","inferenceConfigs":{"coding-agent":{
+			"harborRunConfig":{"codingAgent":{"agent":"antigravity-cli"}},
+			"rawAgentTrajectoryDestination":{"gcsDestination":{"outputUriPrefix":"gs://bucket/raw"}}}}}`,
+		// test_get_evaluation_run_drops_unknown_harbor_run_config_fields
+		"unknown harbor fields": `{"name":"n","inferenceConfigs":{"coding-agent":{"harborRunConfig":{
+			"codingAgent":{"agent":"antigravity-cli","unknownField":"value"},
+			"unknownMessage":{"name":"value"},"unknownList":[{"name":"value"}]}}}}`,
+	} {
+		run := getHarborRun(t, resp)
+		if !reflect.DeepEqual(run.InferenceConfigs, want) {
+			t.Errorf("%s: inference configs = %s", name, canon(t, run.InferenceConfigs))
+		}
+		// Raw keeps what the typed view drops.
+		ic := run.Raw()["inferenceConfigs"].(map[string]any)["coding-agent"].(map[string]any)
+		if len(ic) < 2 && len(ic["harborRunConfig"].(map[string]any)) < 2 {
+			t.Errorf("%s: raw lost fields: %v", name, ic)
+		}
+	}
+}
+
+func TestRunsCreateHarborWire(t *testing.T) {
+	ctx, f, c := setup(t)
+	harbor := &evalsgo.HarborRunConfig{
+		CodingAgent: &evalsgo.HarborCodingAgent{Agent: "antigravity-cli", Model: harborModel,
+			ModelConfig: &evalsgo.HarborModelConfig{ThinkingLevel: "HIGH"}},
+		BatchJob:        &evalsgo.HarborBatchJobConfig{Network: &evalsgo.NetworkSpec{Network: harborNet, Subnetwork: harborSubnet}},
+		OutputURIPrefix: "gs://bucket/harbor-output",
+	}
+	run, err := c.Runs.Create(ctx, evalsgo.FromBigQuery("bq://p.d.t", evalsgo.BigQueryColumns{}), gcsDest, nil,
+		evalsgo.WithInferenceConfig("coding-agent", evalsgo.InferenceConfig{HarborRun: harbor}),
+		evalsgo.WithServiceAccount(harborSA), evalsgo.WithExperiment(res+"evaluationExperiments/exp-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := f.last().Body
+	if b["serviceAccount"] != harborSA {
+		t.Errorf("serviceAccount = %v", b["serviceAccount"])
+	}
+	// _EvaluationRunInferenceConfig_to_vertex copies harbor_run_config as
+	// is, so nested keys stay snake_case (D15).
+	wantBody(t, b["inferenceConfigs"].(map[string]any)["coding-agent"].(map[string]any), `{"harborRunConfig":{
+		"coding_agent":{"agent":"antigravity-cli","agent_model":"`+harborModel+`",
+			"agent_model_config":{"thinking_config":{"thinking_level":"HIGH"}}},
+		"batch_job_config":{"network_spec":{"network":"`+harborNet+`","subnetwork":"`+harborSubnet+`"}},
+		"harbor_output_config":{"gcs_destination":{"output_uri_prefix":"gs://bucket/harbor-output"}}}}`)
+	if got := run.InferenceConfigs["coding-agent"].HarborRun; !reflect.DeepEqual(got, harbor) {
+		t.Errorf("echoed harbor = %s", canon(t, got))
+	}
+
+	// An empty model config is sent as {} (docs: for a model without a
+	// thinking level, set an empty config).
+	_, err = c.Runs.Create(ctx, evalsgo.FromBigQuery("bq://p.d.t", evalsgo.BigQueryColumns{}), gcsDest, nil,
+		evalsgo.WithInferenceConfig("c", evalsgo.InferenceConfig{HarborRun: &evalsgo.HarborRunConfig{
+			CodingAgent:     &evalsgo.HarborCodingAgent{Agent: "antigravity-cli", ModelConfig: &evalsgo.HarborModelConfig{}},
+			OutputURIPrefix: "gs://bucket/o"}}),
+		evalsgo.WithServiceAccount(harborSA), evalsgo.WithExperiment(res+"evaluationExperiments/exp-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantBody(t, f.last().Body["inferenceConfigs"].(map[string]any)["c"].(map[string]any), `{"harborRunConfig":{
+		"coding_agent":{"agent":"antigravity-cli","agent_model_config":{}},
+		"harbor_output_config":{"gcs_destination":{"output_uri_prefix":"gs://bucket/o"}}}}`)
+}
+
+func TestRunsCreateHarborRequirements(t *testing.T) {
+	ctx, f, c := setup(t)
+	ds := evalsgo.FromEvaluationSet(res + "evaluationSets/111")
+	withOut := evalsgo.InferenceConfig{HarborRun: &evalsgo.HarborRunConfig{OutputURIPrefix: "gs://bucket/o"}}
+	noOut := evalsgo.InferenceConfig{HarborRun: &evalsgo.HarborRunConfig{CodingAgent: &evalsgo.HarborCodingAgent{Agent: "antigravity-cli"}}}
+	cases := map[string]struct {
+		opts  []evalsgo.Option
+		field string
+	}{
+		"no service account": {[]evalsgo.Option{evalsgo.WithInferenceConfig("c", withOut)}, "WithServiceAccount"},
+		"no output folder":   {[]evalsgo.Option{evalsgo.WithInferenceConfig("c", noOut), evalsgo.WithServiceAccount(harborSA)}, `inferenceConfigs["c"].HarborRun.OutputURIPrefix`},
+	}
+	for name, tc := range cases {
+		_, err := c.Runs.Create(ctx, ds, gcsDest, nil, tc.opts...)
+		var e *evalsgo.Error
+		if !errors.As(err, &e) || e.Field != tc.field {
+			t.Errorf("%s: err = %v, want field %s", name, err, tc.field)
+		}
+	}
+	if n := len(f.requests()); n != 0 {
+		t.Errorf("invalid Harbor runs sent %d requests (experiment auto-creation must come after the check)", n)
+	}
+	// WithoutValidation lets WithRaw supply the fields instead.
+	_, err := c.Runs.Create(ctx, evalsgo.FromBigQuery("bq://p.d.t", evalsgo.BigQueryColumns{}), gcsDest, nil,
+		evalsgo.WithInferenceConfig("c", noOut), evalsgo.WithExperiment(res+"evaluationExperiments/exp-1"),
+		evalsgo.WithRaw(func(b map[string]any) { b["serviceAccount"] = harborSA }), evalsgo.WithoutValidation())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.last().Body["serviceAccount"] != harborSA {
+		t.Errorf("raw service account not sent: %v", f.last().Body)
+	}
+	// A service account without Harbor is fine and is sent.
+	if _, err := c.Runs.Create(ctx, evalsgo.FromBigQuery("bq://p.d.t", evalsgo.BigQueryColumns{}), gcsDest, nil,
+		evalsgo.WithServiceAccount(harborSA), evalsgo.WithExperiment(res+"evaluationExperiments/exp-1")); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // --- evaluate_instances -------------------------------------------------------------------
 
 func TestScoreWire(t *testing.T) {
