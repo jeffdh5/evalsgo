@@ -31,7 +31,9 @@ Format per the go-sdk-taste skill (v2). A human edits `status: agent` to
 - **D78** Harbor task on evaluation results is typed (`ItemResultPayload.HarborTask *HarborTask`), revising D49 for this field only (sync 4019ef60f).
 - **D69** New `WithServiceAccount` option on Runs.Create (the reference now sends `service_account` too, bcdfd1c46); Harbor service account checked before sending (sync b9fe3278f; output-folder check removed by D71).
 
-Total decisions: 79 (D1–D79), plus 21 surprises (S1–S21).
+- **D80** Harbor reward aggregates (`harbor_result` mean/stdev/failed count, renamed item metrics, candidate-over-item error) are not ported: they live only in the reference's client-side EvaluationResult, which Go does not build (D16/D36); inputs stay reachable raw (sync 981e63eb7).
+
+Total decisions: 80 (D1–D80), plus 22 surprises (S1–S22).
 
 ---
 
@@ -285,6 +287,7 @@ Total decisions: 79 (D1–D79), plus 21 surprises (S1–S21).
 - confidence: med
 - blast radius: public-api
 - status: agent — needs-human
+- note (981e63eb7): the skipped conversion now carries Harbor-specific business logic (reward aggregates, metric renaming, error precedence); see D80. Revisiting D36 to B-plus-a-typed-result would bring all of it in.
 
 ## F. Constraints: type-level, pre-send, or server
 
@@ -628,6 +631,15 @@ Total decisions: 79 (D1–D79), plus 21 surprises (S1–S21).
 - blast radius: public-api
 - status: agent
 
+## R. Sync 981e63eb7 (Harbor rewards in the results of get_evaluation_run)
+
+### D80: Port the Harbor reward aggregates of the evaluation result?
+- options: A) no code change: the logic lives only in the reference's client-side EvaluationResult conversion (`include_evaluation_items`), which Go skips (D16, D36); Go already exposes every input unchanged: `Run.Results.SummaryMetrics` holds `<candidate>/harbor` (dataset metric object, e.g. `{"mean":0.5}`) and `<candidate>/harbor_failed_items`, and `ResultItems[].Result` holds `harbor/<reward>` scores, `HarborTask` (D78) and both error levels (D79) B) add a Harbor-only typed helper (e.g. `Run.HarborSummary()` returning mean, population stdev, failed count per candidate/reward) C) port the whole EvaluationResult (summary metrics + per-case metric results) as a typed Go result
+- pick: A — why: the feature is presentation of an object Go does not have; B would be the first piece of the EvaluationResult in Go and its meaning (stdev over all Harbor items with 0 for missing rewards, a single-key dataset metric read as the only reward, `harbor` → `harbor_result` renaming only on Harbor items, candidate error over item error) is easy to copy wrongly without the rest of the conversion; C is a D36 revisit, not a sync. Pinned by `TestRunsGetHarborSummaryMetricsStayWireForm`. Cost: Go callers wanting the reference's numbers must recompute the stdev themselves.
+- confidence: med
+- blast radius: public-api
+- status: agent — needs-human
+
 ## Surprises (reference behavior worth a look)
 
 - **S1** `_CustomCodeExecutionSpec_to_vertex` maps `remote_custom_function` to the snake key `evaluation_function` while `evaluation_function` becomes `evaluationFunction`. Mirrored.
@@ -651,3 +663,4 @@ Total decisions: 79 (D1–D79), plus 21 surprises (S1–S21).
 - **S20** (bcdfd1c46) Harbor agent-model expansion always uses the `global` location, not the client location (all supported models serve from `global`), and it accepts names the inference-model expansion (D31) would reject; unrecognized names go out unchanged. `metrics` became optional, but the service still requires metrics for a BigQuery source, which neither SDK checks.
 - **S19** (b9fe3278f; the service-account half was fixed upstream in bcdfd1c46) The docs require `service_account` on any run whose inference config sets `harbor_run_config`, but the reference's create-run request converter (and `create_evaluation_run` signature) has no `service_account`: it is read from responses only. Through the reference SDK a Harbor run can only be created by bypassing the converter. Go adds `WithServiceAccount` (D69). Also, `harbor_run_config` is copied as is, so its nested keys go out snake_case (D15) and the response side needed a special strip of unknown keys inside the `inference_configs` dict values; Go's decoder ignores unknown fields natively.
 - **S21** (39cecd9c2) In the reference only Harbor configs and managed-agent metrics are checked before the Harbor import; metric resolution, loss-config candidate inference, inference-model normalization and experiment auto-creation all happen after it, so their errors leave an orphaned evaluation set (Go checks first, D74). The "Set only one of" check exists only in the Harbor branch: `evaluation_set` + `bigquery_request_set` together is still not checked client-side. `failedItemCount` arrives as an int64 string and is parsed with `int(...)`.
+- **S22** (981e63eb7) Harbor stdev in the reference: a single-key dataset metric (`{"mean":x}`) takes each task's *first* reward value whatever its name, a task with no reward (failed, missing candidate) counts as 0, and items without a Harbor task are ignored, while `mean_score` is Harbor's own value, so the SDK cannot check that its stdev covers the same tasks as the mean. Summary metric keys are split on the *last* `/`, so a candidate name containing `/` still works; `harbor_failed_items` is truncated with `int(...)`.

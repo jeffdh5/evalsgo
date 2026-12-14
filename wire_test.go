@@ -776,6 +776,30 @@ func TestRunsGetHarborFields(t *testing.T) {
 	}
 }
 
+// Sync 981e63eb7: the reference now derives "harbor_result" aggregates in its
+// client-side EvaluationResult, which Go does not build (D16, D36, D80). Pin
+// that the inputs stay reachable unchanged: the Harbor dataset metric object
+// and failed-item count in SummaryMetrics. Oracle inputs:
+// test_get_evaluation_run_shows_harbor_mean_as_harbor_result_metric,
+// test_get_evaluation_run_shows_each_harbor_reward_name.
+func TestRunsGetHarborSummaryMetricsStayWireForm(t *testing.T) {
+	run := getHarborRun(t, `{"name":"projects/123/locations/us-central1/evaluationRuns/456",
+		"evaluationResults":{"evaluationSet":"projects/123/locations/us-central1/evaluationSets/789",
+			"summaryMetrics":{"metrics":{"coding-agent/harbor":{"reward":0.5,"correctness":0.25},
+				"coding-agent/harbor_failed_items":1,"coding-agent/general_quality_v1/AVERAGE":0.75}}}}`)
+	if run.Results == nil {
+		t.Fatal("no results")
+	}
+	want := map[string]any{"metrics": map[string]any{
+		"coding-agent/harbor":                     map[string]any{"reward": 0.5, "correctness": 0.25},
+		"coding-agent/harbor_failed_items":        1.0,
+		"coding-agent/general_quality_v1/AVERAGE": 0.75,
+	}}
+	if !reflect.DeepEqual(run.Results.SummaryMetrics, want) {
+		t.Errorf("summary metrics = %v, want %v", run.Results.SummaryMetrics, want)
+	}
+}
+
 func TestRunsGetHarborDropsUnknownFields(t *testing.T) {
 	want := map[string]evalsgo.InferenceConfig{"coding-agent": {HarborRun: &evalsgo.HarborRunConfig{
 		CodingAgent: &evalsgo.HarborCodingAgent{Agent: "antigravity-cli"}}}}
