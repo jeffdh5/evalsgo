@@ -272,3 +272,24 @@ func (s *Sets) ImportHarbor(ctx context.Context, gcsURI string, opts ...Option) 
 	}
 	return newOperation(s.c, opSetsHarbor, resp)
 }
+
+// GetImportOperation fetches the current state of an import operation by
+// its resource name (the Name of the *Operation returned by Import or
+// ImportHarbor, e.g. "projects/p/locations/l/operations/789"). Use it to
+// resume tracking an import started elsewhere; the returned handle supports
+// Poll and Wait, and ImportedSet once it is done. The name is sent as given.
+// Accepts WithRaw.
+func (s *Sets) GetImportOperation(ctx context.Context, operationName string, opts ...Option) (*Operation, error) {
+	cc, err := collect(opSetsImportOp, opts)
+	if err != nil {
+		return nil, err
+	}
+	if operationName == "" {
+		return nil, invalid(opSetsImportOp, "operation_name", "operation name cannot be empty")
+	}
+	resp, err := s.c.send(ctx, opSetsImportOp, http.MethodGet, operationName, nil, cc, nil)
+	if err != nil {
+		return nil, err
+	}
+	return newOperation(s.c, opSetsImportOp, resp)
+}

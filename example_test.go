@@ -426,7 +426,8 @@ func ExampleOperation_Wait() {
 	check(err)
 	op, err = op.Wait(ctx)
 	check(err)
-	fmt.Println(op.Done, op.Response["name"])
+	set, _ := op.ImportedSet()
+	fmt.Println(op.Done, set)
 	// Output: true projects/my-project/locations/us-central1/evaluationSets/333
 }
 
@@ -438,6 +439,29 @@ func ExampleOperation_Poll() {
 	done, err := op.Poll(ctx)
 	check(err)
 	fmt.Println(done)
+	// Output: true
+}
+
+func ExampleOperation_ImportedSet() {
+	ctx, f, c := demo()
+	defer f.Close()
+	op, err := c.Sets.GetImportOperation(ctx, "projects/my-project/locations/us-central1/evaluationSets/333/operations/imp-1")
+	check(err)
+	if set, ok := op.ImportedSet(); ok {
+		fmt.Println(set)
+	}
+	// Output: projects/my-project/locations/us-central1/evaluationSets/333
+}
+
+func ExampleSets_GetImportOperation() {
+	ctx, f, c := demo()
+	defer f.Close()
+	op, err := c.Sets.ImportHarbor(ctx, "gs://bucket/dataset")
+	check(err)
+	// Later, possibly in another process: resume from the stored name.
+	op, err = c.Sets.GetImportOperation(ctx, op.Name)
+	check(err)
+	fmt.Println(op.Done)
 	// Output: true
 }
 

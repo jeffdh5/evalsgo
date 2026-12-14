@@ -11,6 +11,7 @@ Gemini Enterprise Agent Platform mode"). Paths are relative to
 - list_evaluation_sets: GET `evaluationSets?pageSize&pageToken&filter&orderBy`; converter _ListEvaluationSetsConfig_to_vertex; returns ListEvaluationSetsResponse
 - delete_evaluation_set (strips; returns None): DELETE `evaluationSets/{name}`; converter _DeleteEvaluationSetParameters_to_vertex; returns DeleteEvaluationSetOperation (discarded)
 - import_evaluation_set (LRO, not polled): POST `evaluationSets:import`; converter _ImportEvaluationSetParameters_to_vertex; returns ImportEvaluationSetOperation
+- get_import_evaluation_set_operation (5f33314b8): GET `{operation_name}` (verbatim); converter _GetImportEvaluationSetOperationParameters_to_vertex; returns ImportEvaluationSetOperation; Vertex-only
 - create_evaluation_item: POST `evaluationItems`; converter _CreateEvaluationItemParameters_to_vertex; returns EvaluationItem
 - get_evaluation_item (strips; hydrates from GCS): GET `evaluationItems/{name}`; converter _GetEvaluationItemParameters_to_vertex; returns EvaluationItem
 - create_evaluation_run (handwritten wrapper): POST `evaluationRuns`; converter _CreateEvaluationRunParameters_to_vertex; returns EvaluationRun (_EvaluationRun_from_vertex)
@@ -68,7 +69,7 @@ Gemini Enterprise Agent Platform mode"). Paths are relative to
   RubricBasedMetricInstance: `json_instance` | `content_map_instance` (|
   `rubric_enhanced_contents`).
 - AgentDataPreprocessor: `filter_config` | `code_config` (exactly one).
-- ImportEvaluationSetOperation / Delete*Operation: name, metadata, done, error.
+- ImportEvaluationSetOperation / Delete*Operation: name, metadata, done, error; ImportEvaluationSetOperation also `response: ImportEvaluationSetResponse{evaluation_set}` (set on success, 5f33314b8).
 
 ## Required fields
 

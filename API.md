@@ -19,6 +19,7 @@
 ## Pages and operations
 - `Page[T]{Items, NextPageToken}`, `Next(ctx)`, `All(ctx) iter.Seq2[*T, error]`, `ErrPageDone` — R2, D9 (genai Page precedent)
 - `Operation{Name, Done, Metadata, Error, Response}`, `Poll(ctx) (bool, error)`, `Wait(ctx) (*Operation, error)`, `Raw()` — R20, D7, D8
+- `(*Operation).ImportedSet() (name string, ok bool)` — R11, R12; D62
 
 ## Evaluation sets
 - `(*Sets).Create(ctx, items []string, opts...) (*EvaluationSet, error)` — R1, R2
@@ -27,6 +28,7 @@
 - `(*Sets).Delete(ctx, name, opts...) (*Operation, error)` — R20, D7
 - `(*Sets).Import(ctx, src ImportSource, dest string, opts...) (*Operation, error)` — R1, R4, R20, R22
 - `(*Sets).ImportHarbor(ctx, gcsURI string, opts...) (*Operation, error)` — R5 (no dest for Harbor), R19, R20, R22; D57
+- `(*Sets).GetImportOperation(ctx, operationName string, opts...) (*Operation, error)` — R2, R20; D61, D63
 - `WithOverwrite(setName string) Option` (Sets.ImportHarbor only; import mode OVERWRITE) — R1, R6, R19; D58
 - `ImportSource`; `ImportFromGCS(uri, ImportSchema)`, `ImportInline([]byte, ImportSchema)`, `ImportFromCloudTrace(project, traceIDs, sessionIDs)` — R4, R5, R7 (4MB)
 - `ImportSchema{DataFormat, DataFormatVersion}`

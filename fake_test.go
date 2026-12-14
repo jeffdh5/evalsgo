@@ -99,7 +99,7 @@ func canned(method, p string, body map[string]any) string {
 		return `{"evaluationRequest":"` + res + `evaluationItems/1","evaluationRun":"` + res + `evaluationRuns/9","candidateResults":[{"candidate":"gemini-2.5-flash","metric":"general_quality_v1","score":0.75,"rubricVerdicts":[{"evaluatedRubric":{"rubricId":"r1","type":"LANGUAGE","importance":"HIGH","content":{"property":{"description":"The response is in English."}}},"verdict":true,"reasoning":"It is English."}]}]}`
 
 	case method == "GET" && strings.HasSuffix(p, "operations/imp-1"):
-		return `{"name":"` + res + `evaluationSets/333/operations/imp-1","done":true,"response":{"name":"` + res + `evaluationSets/333"}}`
+		return `{"name":"` + res + `evaluationSets/333/operations/imp-1","done":true,"response":{"@type":"type.googleapis.com/google.cloud.aiplatform.v1beta1.ImportEvaluationSetResponse","evaluationSet":"` + res + `evaluationSets/333"}}`
 	case method == "POST" && p == "evaluationSets":
 		return j(map[string]any{"name": res + "evaluationSets/111", "displayName": body["displayName"], "evaluationItems": body["evaluationItems"],
 			"createTime": "2026-12-14T10:00:00.123456Z", "encryptionSpec": map[string]any{"kmsKeyName": "projects/my-project/locations/us-central1/keyRings/kr/cryptoKeys/k"}})

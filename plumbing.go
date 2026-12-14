@@ -185,8 +185,8 @@ type Operation struct {
 	Metadata map[string]any `json:"metadata,omitempty"`
 	// Error is set when the operation finished with an error.
 	Error *Status `json:"error,omitempty"`
-	// Response is the operation result when present (not typed by the
-	// reference SDK).
+	// Response is the operation result when present, as returned by the
+	// server. For imports, ImportedSet reads the typed result.
 	Response map[string]any `json:"response,omitempty"`
 
 	c   *Client
@@ -247,6 +247,17 @@ func (o *Operation) Wait(ctx context.Context) (*Operation, error) {
 		case <-t.C:
 		}
 	}
+}
+
+// ImportedSet returns the resource name of the evaluation set an import
+// operation created or overwrote. ok is false until the import has
+// succeeded, and for operations that are not imports.
+func (o *Operation) ImportedSet() (name string, ok bool) {
+	if o.Response == nil {
+		return "", false
+	}
+	name, ok = o.Response["evaluationSet"].(string)
+	return name, ok && name != ""
 }
 
 func (o *Operation) err() error {

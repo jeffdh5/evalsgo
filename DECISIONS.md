@@ -22,8 +22,10 @@ Format per the go-sdk-taste skill (v2). A human edits `status: agent` to
 - **D49** Second-tier fields (agent_config, run evaluationConfig, Harbor, comet/metricx, multimodal instances) are Raw()/WithRaw only.
 - **D57** Harbor import is a separate `Sets.ImportHarbor(ctx, gcsURI, opts...)`, not a fourth `ImportSource` variant (sync bbeab40a5).
 - **D58** Import mode OVERWRITE is `WithOverwrite(setName)` on ImportHarbor only; combining it with WithDisplayName/WithMetadata errors before sending.
+- **D61** get_import_evaluation_set_operation is `Sets.GetImportOperation(ctx, name)` returning the existing `*Operation` handle (sync 5f33314b8).
+- **D62** Typed import result is an `Operation.ImportedSet() (string, bool)` accessor; `Response` stays an untyped map (revisits D8, sync 5f33314b8).
 
-Total decisions: 60 (D1–D60), plus 15 surprises (S1–S15).
+Total decisions: 63 (D1–D63), plus 16 surprises (S1–S16).
 
 ---
 
@@ -66,7 +68,7 @@ Total decisions: 60 (D1–D60), plus 15 surprises (S1–S15).
 
 ### D50: Example coverage (R18)
 - options: A) Example for every exported identifier B) also for interface methods
-- pick: A — 160 runnable examples cover every exported type, func, method, var and the catalog const group; the 11 `UnmarshalJSON` methods (json.Unmarshaler plumbing) have none
+- pick: A — 164 runnable examples cover every exported type, func, method, var and the catalog const group; the 11 `UnmarshalJSON` methods (json.Unmarshaler plumbing) have none
 - confidence: high
 - blast radius: internal
 - status: agent
@@ -260,6 +262,7 @@ Total decisions: 60 (D1–D60), plus 15 surprises (S1–S15).
 - confidence: med
 - blast radius: public-api
 - status: agent — needs-human
+- note (5f33314b8): the reference now types the result (`response.evaluation_set`); see D62 for how Go exposes it. The handle shape itself is unchanged.
 
 ### D33: Experiment auto-creation in Runs.Create
 - options: A) hidden, as in the reference (POST evaluationExperiments with display name = run display name or `SDK Experiment M/D/YYYY, H:MM:SS AM` local time), opt out with WithExperiment B) require an experiment
@@ -465,6 +468,29 @@ Total decisions: 60 (D1–D60), plus 15 surprises (S1–S15).
 - blast radius: behavior
 - status: agent
 
+## J. Sync 5f33314b8 (poll an evaluation set import by operation name)
+
+### D61: Shape of "get import operation by name"
+- options: A) `Sets.GetImportOperation(ctx, operationName, opts...) (*Operation, error)` returning the same Poll/Wait handle B) port nothing: `Operation.Poll`/`Wait` already poll the import (D8, D54) C) generic `Client.Operation(ctx, name)` for any operation
+- pick: A — why: B covers polling inside one process but not resuming from a stored name, which is the new capability; R20 is kept because the result is a handle, not a bare status; C would claim a scope (delete ops, other services) the reference does not have. Named after the reference method and go-genai's `Operations.GetVideosOperation` precedent. Accepts WithRaw only (config carries only http_options, D44).
+- confidence: med
+- blast radius: public-api
+- status: agent — needs-human
+
+### D62: Typed import result (`ImportEvaluationSetResponse.evaluation_set`)
+- options: A) keep `Operation.Response map[string]any` and add `ImportedSet() (name string, ok bool)` reading `response.evaluationSet` B) replace `Response` with a typed struct (breaking; `Operation` is shared by deletes) C) a separate `*ImportOp` type for imports (breaking for Import/ImportHarbor callers)
+- pick: A — why: R11/R12 (common answer exposed, `(value, ok)` accessor), non-breaking, raw map stays reachable (R14); ok is false while running, on failure, and for delete operations. Decodes the server's camelCase key only (D47); the `@type` marker is not checked.
+- confidence: med
+- blast radius: public-api
+- status: agent — needs-human
+
+### D63: Operation name format in GetImportOperation
+- options: A) send the name as given, reject only empty B) expand/strip like D11/D12
+- pick: A — reference formats the path as `{operationName}` verbatim and its test asserts the request path equals the full name; operation names are not evaluation-set IDs, so D11/D12 do not apply. Empty is rejected before sending (D13).
+- confidence: high
+- blast radius: behavior
+- status: agent
+
 ## Surprises (reference behavior worth a look)
 
 - **S1** `_CustomCodeExecutionSpec_to_vertex` maps `remote_custom_function` to the snake key `evaluation_function` while `evaluation_function` becomes `evaluationFunction`. Mirrored.
@@ -482,3 +508,4 @@ Total decisions: 60 (D1–D60), plus 15 surprises (S1–S15).
 - **S13** `t_metrics` emits `exact_match_spec`, which is not a UnifiedMetric field, so an exact_match Metric fails inside create_evaluation_run.
 - **S14** `_get_default_prompt_template` runs for agent-only inference configs too and does network calls per candidate; errors are swallowed.
 - **S15** (bbeab40a5) `HarborDataset.gcs_uri` is Optional and `import_mode` is never checked client-side against the source, although the docs say OVERWRITE is Harbor-only; the reference also does not reject `evaluation_set` fields that OVERWRITE ignores. Go checks both (D58, D60).
+- **S16** (5f33314b8) `get_import_evaluation_set_operation` accepts any operation name and does not check that it is an import: a delete operation's name decodes into an ImportEvaluationSetOperation with `response` None. Go behaves the same (`ImportedSet` ok=false). The reference's replay helper caps polling at 60 × 5 s; Go's `Wait` has no cap and relies on ctx (D54, unchanged).

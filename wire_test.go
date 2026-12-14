@@ -139,7 +139,7 @@ func TestSetsImportWire(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantReq(t, f.last(), "GET", "evaluationSets/333/operations/imp-1", "")
-	if !op.Done || op.Response["name"] != res+"evaluationSets/333" {
+	if set, ok := op.ImportedSet(); !op.Done || !ok || set != res+"evaluationSets/333" {
 		t.Errorf("waited op = %+v", op)
 	}
 
@@ -168,6 +168,64 @@ func TestSetsImportWire(t *testing.T) {
 	}
 	wantBody(t, f.last().Body, `{"evaluationSet":{},"gcsDestination":{"output_uri_prefix":"gs://b/out/"},
 		"inlineSource":{"content":"e30=","import_schema_config":{"data_format":"JSONL"}},"gcsSource":{"gcs_uri":"gs://b/x.jsonl"}}`)
+}
+
+// Oracle: test_get_import_evaluation_set_operation_gets_operation_name,
+// ..._returns_imported_set, ..._returns_running_operation (reference 5f33314b8).
+func TestSetsGetImportOperationWire(t *testing.T) {
+	ctx, f, c := setup(t)
+	opName := res + "operations/789"
+	setName := res + "evaluationSets/456"
+	f.mu.Lock()
+	f.override["GET operations/789"] = `{"name":"` + opName + `","done":true,"response":{
+		"@type":"type.googleapis.com/google.cloud.aiplatform.v1beta1.ImportEvaluationSetResponse",
+		"evaluationSet":"` + setName + `"}}`
+	f.override["GET operations/790"] = `{"name":"` + res + `operations/790"}`
+	f.mu.Unlock()
+
+	op, err := c.Sets.GetImportOperation(ctx, opName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// GET on the operation name as given, no body fields.
+	wantReq(t, f.last(), "GET", "operations/789", "")
+	if len(f.last().Body) != 0 {
+		t.Errorf("body = %v, want empty", f.last().Body)
+	}
+	if got, ok := op.ImportedSet(); !op.Done || !ok || got != setName {
+		t.Errorf("done op: Done=%v ImportedSet=(%q,%v)", op.Done, got, ok)
+	}
+	if done, err := op.Poll(ctx); !done || err != nil {
+		t.Errorf("Poll on done op = %v, %v", done, err)
+	}
+
+	running, err := c.Sets.GetImportOperation(ctx, res+"operations/790")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := running.ImportedSet(); running.Done || ok || got != "" || running.Response != nil {
+		t.Errorf("running op: Done=%v ImportedSet=(%q,%v) Response=%v", running.Done, got, ok, running.Response)
+	}
+
+	n := len(f.requests())
+	if _, err := c.Sets.GetImportOperation(ctx, ""); err == nil || !strings.Contains(err.Error(), "operation name cannot be empty") {
+		t.Errorf("empty name: err = %v", err)
+	}
+	if _, err := c.Sets.GetImportOperation(ctx, opName, evalsgo.WithDisplayName("x")); err == nil {
+		t.Error("WithDisplayName accepted by GetImportOperation")
+	}
+	if got := len(f.requests()); got != n {
+		t.Errorf("invalid calls sent %d requests", got-n)
+	}
+
+	// Delete operations carry no import result.
+	del, err := c.Sets.Delete(ctx, "111")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := del.ImportedSet(); ok {
+		t.Error("ImportedSet ok on a delete operation")
+	}
 }
 
 // Oracle: test_import_evaluation_set_sends_harbor_dataset_without_gcs_destination,

@@ -53,6 +53,7 @@ const (
 	opSetsDelete   = "Sets.Delete"
 	opSetsImport   = "Sets.Import"
 	opSetsHarbor   = "Sets.ImportHarbor"
+	opSetsImportOp = "Sets.GetImportOperation"
 	opItemsCreate  = "Items.Create"
 	opItemsGet     = "Items.Get"
 	opRunsCreate   = "Runs.Create"
@@ -70,7 +71,7 @@ const (
 )
 
 var allOps = []string{
-	opSetsCreate, opSetsGet, opSetsList, opSetsDelete, opSetsImport, opSetsHarbor,
+	opSetsCreate, opSetsGet, opSetsList, opSetsDelete, opSetsImport, opSetsHarbor, opSetsImportOp,
 	opItemsCreate, opItemsGet, opRunsCreate, opRunsGet,
 	opExpCreate, opExpGet, opExpList, opExpUpdate, opExpDelete,
 	opMetricCreate, opMetricGet, opMetricList, opMetricDelete, opScore,

@@ -1,34 +1,35 @@
-# Sync notes: bbeab40a5 (from 10e9927)
+# Sync notes: 5f33314b8 (from bbeab40a5)
 
 ## Change summary (language-neutral)
-- Import of evaluation sets gains a fourth source kind: a Harbor dataset, given as a Cloud Storage folder. The import creates one HARBOR_TASK item per task in the dataset's manifest.
-- Wire: the import request body may carry `harborDataset: {"gcs_uri": "<folder>"}` and `importMode: "<mode>"` (top-level keys camelCase, nested values snake_case as before).
-- New enum, import mode: UNSPECIFIED (default; create a new set) | OVERWRITE (replace the items of an existing set). With a mode set, the set in the request is identified only by its full resource name; its other fields are ignored. OVERWRITE is documented as Harbor-only, into a set that was itself imported from Harbor.
-- The output Cloud Storage destination is no longer always required: required for every source except Harbor, and must NOT be set with Harbor.
-- Client-side checks before sending: exactly one of the four sources; destination forbidden with Harbor; destination required otherwise.
-- No change to the response type (still a long-running operation), the URL or other defaults.
+- New operation: fetch the state of an evaluation-set import by its operation resource name. Wire: `GET {operationName}` with the name used verbatim as the path, no body, no query. Only supported on the Agent Platform (Vertex) backend.
+- The import operation result is now typed: when the import succeeds, the operation's `response` carries `{"@type": "...ImportEvaluationSetResponse", "evaluationSet": "<full resource name of the created/overwritten set>"}`. While running (or on failure) there is no `response`.
+- New per-call config for the new operation: only HTTP option overrides. No new defaults, no new client-side checks.
+- Reference tests (oracle): the request is a GET whose path equals the operation name; a done operation exposes the imported set name; a running operation (`{"name": ...}` only) is not done and has no response.
 
 ## What it means for Go
-- New method `Sets.ImportHarbor(ctx, gcsURI, opts...)` (no destination param, so "dest with Harbor" is unrepresentable); `Sets.Import` signature unchanged (dest stays required there). D57.
-- New option `WithOverwrite(setName)`, accepted only by ImportHarbor (Harbor-only is enforced by the existing per-call option check); sends `importMode:"OVERWRITE"` + `evaluationSet:{"name":...}`; rejects empty name and combination with WithDisplayName/WithMetadata. D58, D59.
-- Shared post-WithRaw body check now mirrors the reference validator (4 sources, destination rules); WithoutValidation still opts out.
-- Empty Harbor URI rejected before sending. D60.
+- Polling an import was already possible through the handle (`Operation.Poll`/`Wait`, D8/D54). What is new is resuming from a stored name, so it is ported as `Sets.GetImportOperation(ctx, name, opts...)`, returning the same handle (D61).
+- Typed result: `Operation.ImportedSet() (string, bool)`; `Response` stays a raw map (D62, revisits D8 non-breakingly).
+- Name sent verbatim; empty rejected before sending (D63).
+- Vertex-only error: no change; the Go client already refuses non-Vertex backends at construction.
+- Per-call http_options: not exposed (D44 unchanged). Async mirror: skipped (D16).
 
 ## Files changed
-- sets.go: `validateImportBody` (shared), `importedSet` helper, `Sets.ImportHarbor`; Import uses the shared check.
-- options.go: op name `Sets.ImportHarbor`, `overwrite` config, `WithOverwrite`; WithDisplayName/WithMetadata accept ImportHarbor.
-- types.go: ItemHarborTask doc comment points to ImportHarbor.
-- wire_test.go, example_test.go: tests below.
-- API.md, INVENTORY.md, DECISIONS.md, UPSTREAM.md (now bbeab40a5), SYNC_NOTES.md.
+- `sets.go`: `Sets.GetImportOperation`.
+- `plumbing.go`: `Operation.ImportedSet`; `Response` doc comment updated.
+- `options.go`: op name `Sets.GetImportOperation` (accepts WithRaw/WithoutValidation via allOps).
+- `fake_test.go`: canned import-done operation now uses the reference response shape (`@type` + `evaluationSet`) instead of the old guessed `{"name": ...}`.
+- `example_test.go`: `ExampleOperation_Wait` uses ImportedSet; new `ExampleSets_GetImportOperation`, `ExampleOperation_ImportedSet`.
+- `wire_test.go`: `TestSetsImportWire` asserts via ImportedSet; new `TestSetsGetImportOperationWire`.
+- `DECISIONS.md`, `API.md`, `INVENTORY.md`, `UPSTREAM.md`.
 
 ## Tests added
-- `TestSetsImportHarborWire` (oracle: the 5 new TestImportEvaluationSet cases + async ones): Harbor body without gcsDestination; OVERWRITE body with target name; rejects dest-with-Harbor (via WithRaw), Harbor plus another source, missing dest without Harbor, empty URI, empty overwrite name, overwrite + display name, WithOverwrite on Sets.Import; asserts no request was sent for any invalid call.
-- `ExampleSets_ImportHarbor`, `ExampleWithOverwrite` (R18).
+- `TestSetsGetImportOperationWire` (oracle: test_get_import_evaluation_set_operation_gets_operation_name / _returns_imported_set / _returns_running_operation): GET on the verbatim name with empty body; done op → ImportedSet; running op → not done, no response, ok=false; empty name and foreign option fail before sending; delete op → ok=false.
+- `ExampleSets_GetImportOperation`, `ExampleOperation_ImportedSet`.
 
 ## New ledger entries
-- D57 (needs-human), D58 (needs-human), D59, D60; surprise S15.
+- D61 (needs-human), D62 (needs-human), D63; surprise S16. Note appended to D8; D50 example count updated to 164.
 
 ## Skipped
-- Async surface changes: no async mirror in Go (D16).
-- Replay tests' autopush base-URL override: test-infra only.
-- `ImportMode` enum type not exported (only one non-default value; folded into WithOverwrite, D58).
+- Async variant (D16: Go callers use goroutines).
+- `config.http_options` (D44).
+- Replay tests (live autopush Harbor import; no recorded responses available to the port). Their assertions are covered by the unit-test oracle above.
