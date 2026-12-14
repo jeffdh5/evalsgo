@@ -511,6 +511,30 @@ func ExampleSets_Import() {
 	// Output: true
 }
 
+func ExampleSets_ImportHarbor() {
+	ctx, f, c := demo()
+	defer f.Close()
+	op, err := c.Sets.ImportHarbor(ctx, "gs://my-bucket/harbor/swebench", evalsgo.WithDisplayName("swebench"))
+	check(err)
+	fmt.Println(f.last().Body["harborDataset"], f.last().Body["gcsDestination"])
+	op, err = op.Wait(ctx)
+	check(err)
+	fmt.Println(op.Done)
+	// Output:
+	// map[gcs_uri:gs://my-bucket/harbor/swebench] <nil>
+	// true
+}
+
+func ExampleWithOverwrite() {
+	ctx, f, c := demo()
+	defer f.Close()
+	_, err := c.Sets.ImportHarbor(ctx, "gs://my-bucket/harbor/swebench",
+		evalsgo.WithOverwrite("projects/my-project/locations/us-central1/evaluationSets/456"))
+	check(err)
+	fmt.Println(f.last().Body["importMode"], f.last().Body["evaluationSet"])
+	// Output: OVERWRITE map[name:projects/my-project/locations/us-central1/evaluationSets/456]
+}
+
 func ExampleImportSource() {
 	sources := []evalsgo.ImportSource{
 		evalsgo.ImportFromGCS("gs://b/in.jsonl", evalsgo.ImportSchema{}),

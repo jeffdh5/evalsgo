@@ -26,6 +26,8 @@
 - `(*Sets).List(ctx, opts...) (*Page[EvaluationSet], error)` — D9, D10
 - `(*Sets).Delete(ctx, name, opts...) (*Operation, error)` — R20, D7
 - `(*Sets).Import(ctx, src ImportSource, dest string, opts...) (*Operation, error)` — R1, R4, R20, R22
+- `(*Sets).ImportHarbor(ctx, gcsURI string, opts...) (*Operation, error)` — R5 (no dest for Harbor), R19, R20, R22; D57
+- `WithOverwrite(setName string) Option` (Sets.ImportHarbor only; import mode OVERWRITE) — R1, R6, R19; D58
 - `ImportSource`; `ImportFromGCS(uri, ImportSchema)`, `ImportInline([]byte, ImportSchema)`, `ImportFromCloudTrace(project, traceIDs, sessionIDs)` — R4, R5, R7 (4MB)
 - `ImportSchema{DataFormat, DataFormatVersion}`
 - `EvaluationSet{...}`, `Raw()`; `EncryptionSpec{KMSKeyName}` — R11, R14

@@ -20,8 +20,10 @@ Format per the go-sdk-taste skill (v2). A human edits `status: agent` to
 - **D48** genai Tool / Content / GenerationConfig fields are `map[string]any` in wire form.
 - **D39** `Instance` is a plain text-only struct; multimodal contents only via WithRaw.
 - **D49** Second-tier fields (agent_config, run evaluationConfig, Harbor, comet/metricx, multimodal instances) are Raw()/WithRaw only.
+- **D57** Harbor import is a separate `Sets.ImportHarbor(ctx, gcsURI, opts...)`, not a fourth `ImportSource` variant (sync bbeab40a5).
+- **D58** Import mode OVERWRITE is `WithOverwrite(setName)` on ImportHarbor only; combining it with WithDisplayName/WithMetadata errors before sending.
 
-Total decisions: 56 (D1–D56), plus 14 surprises (S1–S14).
+Total decisions: 60 (D1–D60), plus 15 surprises (S1–S15).
 
 ---
 
@@ -433,6 +435,36 @@ Total decisions: 56 (D1–D56), plus 14 surprises (S1–S14).
 - blast radius: behavior
 - status: agent
 
+## I. Sync bbeab40a5 (Harbor datasets + import modes in import_evaluation_set)
+
+### D57: Shape of the Harbor import source
+- options: A) fourth `ImportSource` constructor `ImportFromHarbor(uri)`, keep positional `dest` and require `""` for Harbor B) move `dest` into the three non-Harbor constructors and drop it from `Import` (breaking) C) separate `Sets.ImportHarbor(ctx, gcsURI, opts...)` without a dest param; `Sets.Import` unchanged
+- pick: C — why: R5 (a field only some variants need/allow must be shaped by the variant): Harbor forbids `gcs_destination`, every other source requires it, so C makes both rules type-level with no breaking change; A would make `Import(ctx, harbor, "")` the only valid call (invalid states representable); B breaks every existing call. Both methods hit the same `evaluationSets:import` endpoint and share the post-hook body check (R22): exactly one of 4 sources; `gcsDestination` forbidden with `harborDataset`, required without it (mirrors `_validate_import_evaluation_set_sources`). Note this supersedes D49 for the Harbor *import source*; HarborTask item payloads stay raw.
+- confidence: med
+- blast radius: public-api
+- status: agent — needs-human
+
+### D58: Import mode (IMPORT_MODE_UNSPECIFIED | OVERWRITE)
+- options: A) `WithOverwrite(setName)` accepted only by ImportHarbor: sends `importMode:"OVERWRITE"` and `evaluationSet:{"name": setName}`; combining with WithDisplayName/WithMetadata errors before sending B) exported `ImportMode` enum + `WithImportMode(mode)` plus a separate target-name option on both import calls C) `WithOverwrite` on both Import and ImportHarbor, left to the server
+- pick: A — why: the enum has one non-default value, and `evaluation_set.name` matters only with it, so the option carries both (R5/R6); doc "supported only for harbor_dataset" → R19 type-level via the per-call option check; doc "the other fields are ignored" → reject display name/metadata instead of silently dropping them (R19; the reference does not check this). IMPORT_MODE_UNSPECIFIED is the default and not exposed. Reference oracle body: `{"importMode":"OVERWRITE","evaluationSet":{"name":...}}`.
+- confidence: med
+- blast radius: public-api
+- status: agent — needs-human
+
+### D59: Overwrite target name format
+- options: A) send the name as given (reference behavior; doc requires the full `projects/{p}/locations/{l}/evaluationSets/{id}` form), reject only empty B) expand a bare ID with the client's project/location like D12 C) reduce to ID like D11
+- pick: A — the name goes in the body, not the URL, and the reference test sends the full name verbatim; D11/D12 are URL concerns
+- confidence: med
+- blast radius: behavior
+- status: agent
+
+### D60: Empty Harbor `gcs_uri`
+- options: A) reject before sending (precedent: ImportFromGCS rejects an empty URI) B) send `{}`/empty as the reference allows (`gcs_uri` is Optional)
+- pick: A — a Harbor import without a dataset folder cannot work; consistent with the GCS source
+- confidence: med
+- blast radius: behavior
+- status: agent
+
 ## Surprises (reference behavior worth a look)
 
 - **S1** `_CustomCodeExecutionSpec_to_vertex` maps `remote_custom_function` to the snake key `evaluation_function` while `evaluation_function` becomes `evaluationFunction`. Mirrored.
@@ -449,3 +481,4 @@ Total decisions: 56 (D1–D56), plus 14 surprises (S1–S14).
 - **S12** LossAnalysisConfig.candidate is documented "Required." but the reference sends None when it cannot infer one.
 - **S13** `t_metrics` emits `exact_match_spec`, which is not a UnifiedMetric field, so an exact_match Metric fails inside create_evaluation_run.
 - **S14** `_get_default_prompt_template` runs for agent-only inference configs too and does network calls per candidate; errors are swallowed.
+- **S15** (bbeab40a5) `HarborDataset.gcs_uri` is Optional and `import_mode` is never checked client-side against the source, although the docs say OVERWRITE is Harbor-only; the reference also does not reject `evaluation_set` fields that OVERWRITE ignores. Go checks both (D58, D60).

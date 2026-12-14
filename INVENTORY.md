@@ -52,7 +52,8 @@ Gemini Enterprise Agent Platform mode"). Paths are relative to
   EvaluationDataset input, converted via pandas + GCS upload).
 - EvaluationRunPromptTemplate: `prompt_template` | `gcs_uri` ("Only one ... If
   both are provided, an error will be raised").
-- Import source: `gcs_source` | `inline_source` | `cloud_trace_source`
+- Import source: `gcs_source` | `inline_source` | `cloud_trace_source` | `harbor_dataset` (bbeab40a5)
+- Import mode (enum, bbeab40a5): IMPORT_MODE_UNSPECIFIED (create new set) | OVERWRITE (replace items of `evaluation_set.name`; Harbor sets only)
   (exactly one, checked by the reference).
 - EvaluateInstancesRequest input: bleu | exact_match | rouge | pointwise |
   pairwise | tool_call_valid | tool_name_match | tool_parameter_key_match |
@@ -72,8 +73,9 @@ Gemini Enterprise Agent Platform mode"). Paths are relative to
 ## Required fields
 
 - create_evaluation_set: evaluation_items. create_evaluation_item:
-  evaluation_item_type, gcs_uri. import: evaluation_set, gcs_destination, one
-  source. create_evaluation_run: dataset, dest, metrics. get/delete/update:
+  evaluation_item_type, gcs_uri. import: evaluation_set, exactly one
+  source; gcs_destination required unless the source is harbor_dataset, and
+  forbidden with it (bbeab40a5). create_evaluation_run: dataset, dest, metrics. get/delete/update:
   name ("name cannot be empty" for sets/items/runs).
 - LossAnalysisConfig.metric, .candidate ("Required."; oracle allows candidate
   None). InteractionsDataSource.interaction ("Required by the backend").

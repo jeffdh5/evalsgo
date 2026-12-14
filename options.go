@@ -18,6 +18,7 @@ type callConfig struct {
 	metadata      map[string]any
 	mergeStrategy MergeStrategy
 	encryptionKey string
+	overwrite     *string
 	updateMask    []string
 
 	pageSize  int
@@ -51,6 +52,7 @@ const (
 	opSetsList     = "Sets.List"
 	opSetsDelete   = "Sets.Delete"
 	opSetsImport   = "Sets.Import"
+	opSetsHarbor   = "Sets.ImportHarbor"
 	opItemsCreate  = "Items.Create"
 	opItemsGet     = "Items.Get"
 	opRunsCreate   = "Runs.Create"
@@ -68,7 +70,7 @@ const (
 )
 
 var allOps = []string{
-	opSetsCreate, opSetsGet, opSetsList, opSetsDelete, opSetsImport,
+	opSetsCreate, opSetsGet, opSetsList, opSetsDelete, opSetsImport, opSetsHarbor,
 	opItemsCreate, opItemsGet, opRunsCreate, opRunsGet,
 	opExpCreate, opExpGet, opExpList, opExpUpdate, opExpDelete,
 	opMetricCreate, opMetricGet, opMetricList, opMetricDelete, opScore,
@@ -96,10 +98,11 @@ func collect(op string, opts []Option) (*callConfig, error) {
 }
 
 // WithDisplayName sets the display name of the resource being created or
-// updated. Accepted by Sets.Create, Sets.Import (the imported set), Items.Create,
-// Runs.Create, Experiments.Create, Experiments.Update and Metrics.Create.
+// updated. Accepted by Sets.Create, Sets.Import and Sets.ImportHarbor (the
+// imported set), Items.Create, Runs.Create, Experiments.Create,
+// Experiments.Update and Metrics.Create.
 func WithDisplayName(name string) Option {
-	return Option{"WithDisplayName", []string{opSetsCreate, opSetsImport, opItemsCreate, opRunsCreate, opExpCreate, opExpUpdate, opMetricCreate},
+	return Option{"WithDisplayName", []string{opSetsCreate, opSetsImport, opSetsHarbor, opItemsCreate, opRunsCreate, opExpCreate, opExpUpdate, opMetricCreate},
 		func(c *callConfig) { c.displayName = &name }}
 }
 
@@ -123,9 +126,20 @@ func WithLabels(labels map[string]string) Option {
 }
 
 // WithMetadata sets free-form metadata. Accepted by Experiments.Create,
-// Experiments.Update and Sets.Import (metadata of the imported set).
+// Experiments.Update, Sets.Import and Sets.ImportHarbor (metadata of the
+// imported set).
 func WithMetadata(md map[string]any) Option {
-	return Option{"WithMetadata", []string{opExpCreate, opExpUpdate, opSetsImport}, func(c *callConfig) { c.metadata = md }}
+	return Option{"WithMetadata", []string{opExpCreate, opExpUpdate, opSetsImport, opSetsHarbor}, func(c *callConfig) { c.metadata = md }}
+}
+
+// WithOverwrite makes Sets.ImportHarbor replace the items of an existing
+// evaluation set instead of creating a new one. setName is the full resource
+// name (projects/{p}/locations/{l}/evaluationSets/{id}) of a set that was
+// itself imported from a Harbor dataset; it is sent as given. It cannot be
+// combined with WithDisplayName or WithMetadata, which the server would
+// ignore. Accepted by Sets.ImportHarbor.
+func WithOverwrite(setName string) Option {
+	return Option{"WithOverwrite", []string{opSetsHarbor}, func(c *callConfig) { c.overwrite = &setName }}
 }
 
 // WithMergeStrategy sets the merge strategy of an experiment. Accepted by

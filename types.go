@@ -14,8 +14,8 @@ const (
 	ItemRequest ItemType = "REQUEST"
 	// ItemResult is the result of an evaluation.
 	ItemResult ItemType = "RESULT"
-	// ItemHarborTask is a Harbor task. Only Sets.Import creates items of
-	// this type, so Items.Create rejects it.
+	// ItemHarborTask is a Harbor task. Only a Harbor import
+	// (Sets.ImportHarbor) creates items of this type, so Items.Create rejects it.
 	ItemHarborTask ItemType = "HARBOR_TASK"
 )
 

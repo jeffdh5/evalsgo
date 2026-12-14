@@ -168,13 +168,36 @@ func ImportFromCloudTrace(projectID string, traceIDs, sessionIDs []string) Impor
 	return ImportSource{key: "cloudTraceSource", body: b}
 }
 
-var importKeys = []string{"gcsSource", "inlineSource", "cloudTraceSource"}
+var importKeys = []string{"gcsSource", "inlineSource", "cloudTraceSource", "harborDataset"}
+
+// validateImportBody mirrors _validate_import_evaluation_set_sources on the
+// final body: exactly one source, and gcsDestination set unless the source
+// is a Harbor dataset (which must not set it).
+func validateImportBody(b map[string]any) error {
+	present := func(k string) bool { v, ok := b[k]; return ok && v != nil }
+	n := 0
+	for _, k := range importKeys {
+		if present(k) {
+			n++
+		}
+	}
+	if n != 1 {
+		return invalid("", "source", "exactly one of gcsSource, inlineSource, cloudTraceSource or harborDataset must be provided, got %d", n)
+	}
+	if present("harborDataset") && present("gcsDestination") {
+		return invalid("", "gcs_destination", "gcs_destination must not be set with harbor_dataset")
+	}
+	if !present("harborDataset") && !present("gcsDestination") {
+		return invalid("", "gcs_destination", "gcs_destination is required unless harbor_dataset is provided")
+	}
+	return nil
+}
 
 // Import starts importing data into a new evaluation set and returns the
 // long-running operation; call Wait on it to block. dest is the Cloud
-// Storage prefix where the resulting item payloads are written. Accepts
-// WithDisplayName and WithMetadata (of the new set), WithRaw and
-// WithoutValidation.
+// Storage prefix where the resulting item payloads are written. Harbor
+// datasets use Sets.ImportHarbor instead. Accepts WithDisplayName and
+// WithMetadata (of the new set), WithRaw and WithoutValidation.
 func (s *Sets) Import(ctx context.Context, src ImportSource, dest string, opts ...Option) (*Operation, error) {
 	cc, err := collect(opSetsImport, opts)
 	if err != nil {
@@ -189,6 +212,19 @@ func (s *Sets) Import(ctx context.Context, src ImportSource, dest string, opts .
 	if dest == "" {
 		return nil, invalid(opSetsImport, "gcs_destination", "destination prefix cannot be empty")
 	}
+	body := map[string]any{
+		"evaluationSet":  importedSet(cc),
+		"gcsDestination": map[string]any{"output_uri_prefix": dest},
+		src.key:          src.body,
+	}
+	resp, err := s.c.send(ctx, opSetsImport, http.MethodPost, "evaluationSets:import", body, cc, validateImportBody)
+	if err != nil {
+		return nil, err
+	}
+	return newOperation(s.c, opSetsImport, resp)
+}
+
+func importedSet(cc *callConfig) map[string]any {
 	set := map[string]any{}
 	if cc.displayName != nil {
 		set["display_name"] = *cc.displayName
@@ -196,25 +232,43 @@ func (s *Sets) Import(ctx context.Context, src ImportSource, dest string, opts .
 	if cc.metadata != nil {
 		set["metadata"] = cc.metadata
 	}
-	body := map[string]any{
-		"evaluationSet":  set,
-		"gcsDestination": map[string]any{"output_uri_prefix": dest},
-		src.key:          src.body,
-	}
-	resp, err := s.c.send(ctx, opSetsImport, http.MethodPost, "evaluationSets:import", body, cc, func(b map[string]any) error {
-		n := 0
-		for _, k := range importKeys {
-			if v, ok := b[k]; ok && v != nil {
-				n++
-			}
-		}
-		if n != 1 {
-			return invalid("", "source", "exactly one of gcsSource, inlineSource or cloudTraceSource must be provided, got %d", n)
-		}
-		return nil
-	})
+	return set
+}
+
+// ImportHarbor starts importing a Harbor dataset (the Cloud Storage folder
+// gcsURI, e.g. "gs://bucket/path") and returns the long-running operation.
+// The import creates one item of type ItemHarborTask per task listed in the
+// dataset's dataset.toml. Item payloads stay with the dataset, so there is no
+// destination prefix. By default a new set is created; WithOverwrite replaces
+// the items of an existing set imported from a Harbor dataset. Accepts
+// WithDisplayName and WithMetadata (of the new set), WithOverwrite, WithRaw
+// and WithoutValidation.
+func (s *Sets) ImportHarbor(ctx context.Context, gcsURI string, opts ...Option) (*Operation, error) {
+	cc, err := collect(opSetsHarbor, opts)
 	if err != nil {
 		return nil, err
 	}
-	return newOperation(s.c, opSetsImport, resp)
+	if gcsURI == "" {
+		return nil, invalid(opSetsHarbor, "harbor_dataset.gcs_uri", "URI cannot be empty")
+	}
+	set := importedSet(cc)
+	body := map[string]any{
+		"harborDataset": map[string]any{"gcs_uri": gcsURI},
+	}
+	if cc.overwrite != nil {
+		if *cc.overwrite == "" {
+			return nil, invalid(opSetsHarbor, "evaluation_set.name", "WithOverwrite needs the name of the set to overwrite")
+		}
+		if len(set) != 0 {
+			return nil, invalid(opSetsHarbor, "evaluation_set", "WithOverwrite cannot be combined with WithDisplayName or WithMetadata: the server ignores them when overwriting")
+		}
+		set = map[string]any{"name": *cc.overwrite}
+		body["importMode"] = "OVERWRITE"
+	}
+	body["evaluationSet"] = set
+	resp, err := s.c.send(ctx, opSetsHarbor, http.MethodPost, "evaluationSets:import", body, cc, validateImportBody)
+	if err != nil {
+		return nil, err
+	}
+	return newOperation(s.c, opSetsHarbor, resp)
 }

@@ -170,6 +170,81 @@ func TestSetsImportWire(t *testing.T) {
 		"inlineSource":{"content":"e30=","import_schema_config":{"data_format":"JSONL"}},"gcsSource":{"gcs_uri":"gs://b/x.jsonl"}}`)
 }
 
+// Oracle: test_import_evaluation_set_sends_harbor_dataset_without_gcs_destination,
+// ..._sends_import_mode_and_target_name, ..._rejects_gcs_destination_with_harbor_dataset,
+// ..._requires_gcs_destination_without_harbor_dataset,
+// ..._rejects_harbor_dataset_with_another_source (reference bbeab40a5).
+func TestSetsImportHarborWire(t *testing.T) {
+	ctx, f, c := setup(t)
+	op, err := c.Sets.ImportHarbor(ctx, "gs://bucket/dataset", evalsgo.WithDisplayName("harbor_set"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantReq(t, f.last(), "POST", "evaluationSets:import", "")
+	wantBody(t, f.last().Body, `{"evaluationSet":{"display_name":"harbor_set"},
+		"harborDataset":{"gcs_uri":"gs://bucket/dataset"}}`)
+	if !strings.Contains(op.Name, "/operations/") {
+		t.Fatalf("op = %+v", op)
+	}
+
+	target := res + "evaluationSets/456"
+	if _, err := c.Sets.ImportHarbor(ctx, "gs://bucket/dataset", evalsgo.WithOverwrite(target)); err != nil {
+		t.Fatal(err)
+	}
+	wantBody(t, f.last().Body, `{"evaluationSet":{"name":"`+target+`"},
+		"harborDataset":{"gcs_uri":"gs://bucket/dataset"},"importMode":"OVERWRITE"}`)
+
+	n := len(f.requests())
+	addDest := evalsgo.WithRaw(func(b map[string]any) {
+		b["gcsDestination"] = map[string]any{"output_uri_prefix": "gs://bucket/output/"}
+	})
+	addTrace := evalsgo.WithRaw(func(b map[string]any) { b["cloudTraceSource"] = map[string]any{"project_id": "test-project"} })
+	dropDest := evalsgo.WithRaw(func(b map[string]any) { delete(b, "gcsDestination") })
+	cases := []struct {
+		name string
+		call func() error
+		want string
+	}{
+		{"dest with harbor", func() error {
+			_, err := c.Sets.ImportHarbor(ctx, "gs://bucket/dataset", addDest)
+			return err
+		}, "gcs_destination must not be set"},
+		{"harbor plus another source", func() error {
+			_, err := c.Sets.ImportHarbor(ctx, "gs://bucket/dataset", addTrace)
+			return err
+		}, "exactly one of"},
+		{"no dest without harbor", func() error {
+			_, err := c.Sets.Import(ctx, evalsgo.ImportFromCloudTrace("test-project", nil, nil), "gs://b/out/", dropDest)
+			return err
+		}, "gcs_destination is required"},
+		{"empty uri", func() error {
+			_, err := c.Sets.ImportHarbor(ctx, "")
+			return err
+		}, "URI cannot be empty"},
+		{"empty overwrite name", func() error {
+			_, err := c.Sets.ImportHarbor(ctx, "gs://bucket/dataset", evalsgo.WithOverwrite(""))
+			return err
+		}, "WithOverwrite needs"},
+		{"overwrite with display name", func() error {
+			_, err := c.Sets.ImportHarbor(ctx, "gs://bucket/dataset", evalsgo.WithOverwrite(target), evalsgo.WithDisplayName("x"))
+			return err
+		}, "cannot be combined"},
+		{"overwrite on non-Harbor import", func() error {
+			_, err := c.Sets.Import(ctx, evalsgo.ImportFromCloudTrace("test-project", nil, nil), "gs://b/out/", evalsgo.WithOverwrite(target))
+			return err
+		}, "not supported by Sets.Import"},
+	}
+	for _, tc := range cases {
+		err := tc.call()
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want %q", tc.name, err, tc.want)
+		}
+	}
+	if got := len(f.requests()); got != n {
+		t.Errorf("invalid Harbor imports sent %d requests", got-n)
+	}
+}
+
 // --- evaluation items ------------------------------------------------------------
 
 func TestItemsWire(t *testing.T) {
