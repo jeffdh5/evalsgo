@@ -799,12 +799,13 @@ func TestRunsCreateHarborRequirements(t *testing.T) {
 	ds := evalsgo.FromEvaluationSet(res + "evaluationSets/111")
 	withOut := evalsgo.InferenceConfig{HarborRun: &evalsgo.HarborRunConfig{OutputURIPrefix: "gs://bucket/o"}}
 	noOut := evalsgo.InferenceConfig{HarborRun: &evalsgo.HarborRunConfig{CodingAgent: &evalsgo.HarborCodingAgent{Agent: "antigravity-cli"}}}
+	// The output folder is no longer checked: it defaults to dest (bcdfd1c46).
 	cases := map[string]struct {
 		opts  []evalsgo.Option
 		field string
 	}{
-		"no service account": {[]evalsgo.Option{evalsgo.WithInferenceConfig("c", withOut)}, "WithServiceAccount"},
-		"no output folder":   {[]evalsgo.Option{evalsgo.WithInferenceConfig("c", noOut), evalsgo.WithServiceAccount(harborSA)}, `inferenceConfigs["c"].HarborRun.OutputURIPrefix`},
+		"no service account":                   {[]evalsgo.Option{evalsgo.WithInferenceConfig("c", withOut)}, "WithServiceAccount"},
+		"no service account, no output folder": {[]evalsgo.Option{evalsgo.WithInferenceConfig("c", noOut)}, "WithServiceAccount"},
 	}
 	for name, tc := range cases {
 		_, err := c.Runs.Create(ctx, ds, gcsDest, nil, tc.opts...)
@@ -830,6 +831,120 @@ func TestRunsCreateHarborRequirements(t *testing.T) {
 	if _, err := c.Runs.Create(ctx, evalsgo.FromBigQuery("bq://p.d.t", evalsgo.BigQueryColumns{}), gcsDest, nil,
 		evalsgo.WithServiceAccount(harborSA), evalsgo.WithExperiment(res+"evaluationExperiments/exp-1")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Harbor defaults in create_evaluation_run (sync bcdfd1c46). Oracle:
+// TestCreateEvaluationRunHarbor in test_evals.py.
+
+const harborExp = res + "evaluationExperiments/e1"
+
+func harborConfig(model string) evalsgo.InferenceConfig {
+	return evalsgo.InferenceConfig{HarborRun: &evalsgo.HarborRunConfig{
+		CodingAgent: &evalsgo.HarborCodingAgent{Agent: "antigravity-cli", Model: model}}}
+}
+
+func createHarbor(t *testing.T, ctx context.Context, f *fake, c *evalsgo.Client, cfg evalsgo.InferenceConfig, dest string) map[string]any {
+	t.Helper()
+	_, err := c.Runs.Create(ctx, evalsgo.FromEvaluationSet(res+"evaluationSets/789"), dest, nil,
+		evalsgo.WithInferenceConfig("coding-agent", cfg), evalsgo.WithServiceAccount(harborSA), evalsgo.WithExperiment(harborExp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f.last().Body
+}
+
+func codingAgentWire(b map[string]any) map[string]any {
+	return b["inferenceConfigs"].(map[string]any)["coding-agent"].(map[string]any)["harborRunConfig"].(map[string]any)["coding_agent"].(map[string]any)
+}
+
+func TestRunsCreateHarborDefaults(t *testing.T) {
+	ctx, f, c := setup(t)
+	// test_create_evaluation_run_uses_dest_for_harbor_output_if_not_set +
+	// ..._sends_empty_agent_model_config_if_not_set
+	b := createHarbor(t, ctx, f, c, harborConfig(harborModel), "gs://bucket/output")
+	wantBody(t, b["inferenceConfigs"].(map[string]any)["coding-agent"].(map[string]any), `{"harborRunConfig":{
+		"coding_agent":{"agent":"antigravity-cli","agent_model":"`+harborModel+`","agent_model_config":{}},
+		"harbor_output_config":{"gcs_destination":{"output_uri_prefix":"gs://bucket/output"}}}}`)
+	if b["serviceAccount"] != harborSA {
+		t.Errorf("serviceAccount = %v", b["serviceAccount"])
+	}
+	// test_create_evaluation_run_without_metrics_sends_no_metrics
+	if m, _ := b["evaluationConfig"].(map[string]any)["metrics"].([]any); len(m) != 0 {
+		t.Errorf("metrics = %v", m)
+	}
+	// test_create_evaluation_run_harbor_does_not_fetch_evaluation_set
+	reqs := f.requests()
+	if len(reqs) != 1 || reqs[0].Method != "POST" || reqs[0].Path != "evaluationRuns" {
+		t.Errorf("requests = %v, want only POST evaluationRuns", reqs)
+	}
+	// A set output folder and thinking level are kept.
+	cfg := harborConfig("gemini-model")
+	cfg.HarborRun.CodingAgent.ModelConfig = &evalsgo.HarborModelConfig{ThinkingLevel: "HIGH"}
+	cfg.HarborRun.OutputURIPrefix = "gs://bucket/harbor-output"
+	b = createHarbor(t, ctx, f, c, cfg, "gs://bucket/output")
+	wantBody(t, b["inferenceConfigs"].(map[string]any)["coding-agent"].(map[string]any), `{"harborRunConfig":{
+		"coding_agent":{"agent":"antigravity-cli","agent_model":"`+harborModel+`","agent_model_config":{"thinking_config":{"thinking_level":"HIGH"}}},
+		"harbor_output_config":{"gcs_destination":{"output_uri_prefix":"gs://bucket/harbor-output"}}}}`)
+}
+
+func TestRunsCreateHarborReusedConfigUsesNewDest(t *testing.T) {
+	// test_create_evaluation_run_reused_inference_configs_use_new_dest
+	ctx, f, c := setup(t)
+	cfg := harborConfig("gemini-model")
+	createHarbor(t, ctx, f, c, cfg, "gs://bucket/first")
+	b := createHarbor(t, ctx, f, c, cfg, "gs://bucket/second")
+	got := b["inferenceConfigs"].(map[string]any)["coding-agent"].(map[string]any)["harborRunConfig"].(map[string]any)["harbor_output_config"]
+	wantBody(t, got.(map[string]any), `{"gcs_destination":{"output_uri_prefix":"gs://bucket/second"}}`)
+	// The caller's config is not changed.
+	if !reflect.DeepEqual(cfg, harborConfig("gemini-model")) {
+		t.Errorf("caller config changed: %s", canon(t, cfg))
+	}
+}
+
+func TestRunsCreateHarborAgentModel(t *testing.T) {
+	ctx, f, c := setup(t)
+	for in, want := range map[string]string{
+		// test_create_evaluation_run_expands_short_agent_model
+		"gemini-model":                          "projects/my-project/locations/global/publishers/google/models/gemini-model",
+		"claude-model":                          "projects/my-project/locations/global/publishers/anthropic/models/claude-model",
+		"google/gemini-model":                   "projects/my-project/locations/global/publishers/google/models/gemini-model",
+		"anthropic/claude-model":                "projects/my-project/locations/global/publishers/anthropic/models/claude-model",
+		"publishers/google/models/gemini-model": "projects/my-project/locations/global/publishers/google/models/gemini-model",
+		// test_create_evaluation_run_keeps_full_or_unknown_agent_model
+		"projects/other-project/locations/us/publishers/anthropic/models/claude-model": "projects/other-project/locations/us/publishers/anthropic/models/claude-model",
+		"other-model":         "other-model",
+		"models/gemini-model": "models/gemini-model",
+	} {
+		b := createHarbor(t, ctx, f, c, harborConfig(in), gcsDest)
+		if got := codingAgentWire(b)["agent_model"]; got != want {
+			t.Errorf("%s: agent_model = %v, want %s", in, got, want)
+		}
+	}
+}
+
+func TestRunsCreateHarborAgentModelNoProject(t *testing.T) {
+	// test_create_evaluation_run_short_agent_model_without_project_raises
+	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
+	f := startFake()
+	defer f.Close()
+	ctx := context.Background()
+	c, err := evalsgo.NewClient(ctx, &genai.ClientConfig{
+		Backend: genai.BackendVertexAI, Location: "us-central1",
+		HTTPClient: f.Client(), HTTPOptions: genai.HTTPOptions{BaseURL: f.URL},
+	})
+	if err != nil {
+		t.Skipf("core needs a project: %v", err)
+	}
+	_, err = c.Runs.Create(ctx, evalsgo.FromEvaluationSet(res+"evaluationSets/789"), gcsDest, nil,
+		evalsgo.WithInferenceConfig("coding-agent", harborConfig("gemini-model")),
+		evalsgo.WithServiceAccount(harborSA), evalsgo.WithExperiment(harborExp))
+	var e *evalsgo.Error
+	if !errors.As(err, &e) || e.Field != `inferenceConfigs["coding-agent"].HarborRun.CodingAgent.Model` || !strings.Contains(err.Error(), "the client has no project") {
+		t.Errorf("err = %v", err)
+	}
+	if n := len(f.requests()); n != 0 {
+		t.Errorf("sent %d requests", n)
 	}
 }
 

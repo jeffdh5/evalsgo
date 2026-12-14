@@ -1,36 +1,38 @@
-# Sync notes: b9fe3278f (from b552013dc)
+# Sync notes: bcdfd1c46 (Support Harbor coding agents in create_evaluation_run)
 
 ## Change summary (language-neutral)
-- Types: an inference config of an evaluation run gains an optional Harbor run config: a coding agent (agent name, the model it calls, and that model's generation settings, of which only the thinking level is supported; an empty config for models without a thinking level), VM settings (network settings: internet access flag defaulting to false, network, subnetwork), and a Cloud Storage output folder (documented as required).
-- Types: an evaluation run gains a service account (the identity the run uses; Harbor tasks run as it). Documented as required when any inference config sets a Harbor run config.
-- Wire format: request inference configs send `harborRunConfig`, with the nested value copied as given (nested keys snake_case); responses read `harborRunConfig` and the run's `serviceAccount`. The create-run request has no service account field in the reference.
-- Behavior: when reading a run, unknown fields inside each inference config (including inside the Harbor config, and siblings such as a raw trajectory destination) are dropped instead of failing validation.
-- Defaults: none changed.
+- Wire: the create-run request now carries a top-level `serviceAccount` string (previously only read from responses).
+- Behavior (create run), for each inference config that sets a Harbor run config, on a copy of the config (the caller's config is unchanged and can be reused with another destination):
+  - the coding agent's model is expanded to a full resource name with the client's project and the `global` location when it is `publishers/{p}/models/{m}`, `{google|anthropic}/{m}`, or a bare ID starting with `gemini-` / `claude-`; full (`projects/...`) and unrecognized names are sent unchanged; a short name with no client project is an error before sending;
+  - a missing agent model config is sent as an empty object;
+  - a missing Harbor output config is filled with the run's destination prefix;
+  - the default prompt-template lookup (fetching the evaluation set and its first item) is skipped.
+- Defaults: the metrics list is optional (an inference-only run, e.g. a coding agent on Harbor tasks); none means an empty list. The service still requires metrics for a BigQuery source.
+- Docs: the service account is required when any inference config sets a Harbor run; the agent model config should set a thinking level if the model accepts one.
 
 ## What it means for Go
-- `InferenceConfig.HarborRun *HarborRunConfig` with `HarborCodingAgent`, `HarborModelConfig{ThinkingLevel}`, `HarborBatchJobConfig{Network}`, `NetworkSpec`; sent snake_case (D15), decoded camel or snake; unknown fields ignored by the decoder, kept in `Raw()` (D68, D70).
-- `EvaluationRun.ServiceAccount` decoded from `serviceAccount`.
-- New `WithServiceAccount(email)` for Runs.Create (top-level `serviceAccount`), since the documented requirement could not otherwise be met without WithRaw (D69, S19).
-- Pre-send checks (R19): HarborRun needs `OutputURIPrefix` and WithServiceAccount; they run before experiment auto-creation; WithoutValidation skips them so WithRaw can supply the fields (doc of WithoutValidation updated).
+- `serviceAccount`: already sent by `WithServiceAccount` (D69). No code change; ledger note added (S19 resolved upstream).
+- Optional metrics: `Runs.Create` already takes `metrics []Metric` that may be nil and sends `metrics: []`. Doc-only change.
+- Harbor defaults: ported into `Runs.Create` (D71). Removed D69's pre-send `OutputURIPrefix` check, which the new default makes moot.
+- Service-account pre-send check kept (D72), although the reference still does not check it.
 
 ## Files changed
-- `run_types.go`: Harbor types, wire/decoding, `InferenceConfig.HarborRun`.
-- `types.go`: `EvaluationRun.ServiceAccount`.
-- `options.go`: `WithServiceAccount`, callConfig field, WithoutValidation doc.
-- `runs.go`: `validateHarbor`, `serviceAccount` in the body, Create doc.
-- `wire_test.go`, `example_test.go`: tests and examples.
-- `DECISIONS.md` (D68–D70, S19, D49 note, needs-human list, totals), `API.md`, `INVENTORY.md`, `UPSTREAM.md`, `SYNC_NOTES.md`.
+- runs.go: `resolveHarbor`, `normalizeHarborAgentModel`; Harbor configs skip prompt-template lookup; `validateHarbor` only checks the service account; Create doc.
+- run_types.go: doc comments on `InferenceConfig.HarborRun`, `HarborRunConfig.OutputURIPrefix`, `HarborCodingAgent.Model`, `HarborCodingAgent.ModelConfig`.
+- options.go: `WithoutValidation` doc (no more output-folder check).
+- wire_test.go: tests below; `TestRunsCreateHarborRequirements` case "no output folder" replaced (it now succeeds by default).
+- DECISIONS.md, API.md, UPSTREAM.md, SYNC_NOTES.md.
 
-## Tests added
-- `TestRunsGetHarborFields` (oracle: test_get_evaluation_run_parses_harbor_fields).
-- `TestRunsGetHarborDropsUnknownFields` (oracle: test_get_evaluation_run_drops_raw_agent_trajectory_destination, test_get_evaluation_run_drops_unknown_harbor_run_config_fields).
-- `TestRunsCreateHarborWire` (request shape from `_EvaluationRunInferenceConfig_to_vertex`; empty model config sent as `{}`).
-- `TestRunsCreateHarborRequirements` (pre-send checks, no request sent; WithoutValidation + WithRaw path; service account without Harbor).
-- Examples: `ExampleHarborRunConfig`, `ExampleHarborCodingAgent`, `ExampleHarborModelConfig`, `ExampleHarborBatchJobConfig`, `ExampleNetworkSpec`, `ExampleWithServiceAccount`.
+## Tests added (oracle: TestCreateEvaluationRunHarbor in test_evals.py)
+- TestRunsCreateHarborDefaults: dest used as output, empty model config, service account sent, nil metrics sends none, no evaluation-set fetch (only POST evaluationRuns), set values kept.
+- TestRunsCreateHarborReusedConfigUsesNewDest: reuse with a second dest; caller config unchanged.
+- TestRunsCreateHarborAgentModel: 5 expanded + 3 unchanged names (the reference's two parametrized tables).
+- TestRunsCreateHarborAgentModelNoProject: short name without project errors before sending.
 
 ## New ledger entries
-- D68 (typed Harbor config, needs-human), D69 (WithServiceAccount + pre-send checks, needs-human), D70 (thinking-level-only model config, flattened output prefix). Surprise S19. Totals: 70 decisions, 19 surprises.
+- D71 (Harbor defaults in Runs.Create, behavior, high), D72 (keep service-account pre-send check, behavior, med), S20; notes on D69 and S19.
 
 ## Skipped
-- The reference's `_from_response` workaround that strips extra fields inside inference-config dict values: Go's JSON decoding already ignores unknown fields, so nothing to port (pinned by test).
-- Client-side validation of `agent_model` format/supported models and of the service account format: the docs say the server rejects and lists supported values; no documented client rule.
+- Async create mirror (D16: no AsyncEvals in Go); its test is covered by the sync tests.
+- Replay test `test_create_eval_run_with_harbor_run_config` (needs a live autopush backend); its assertions are covered by the unit-level tests above.
+- `managed-agent metrics or []`: Go already handles nil metrics.

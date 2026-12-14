@@ -164,8 +164,8 @@ type InferenceConfig struct {
 	// AgentRun configures running an agent.
 	AgentRun *AgentRunConfig
 	// HarborRun runs a coding agent on the Harbor tasks of the evaluation
-	// set. Runs.Create then requires WithServiceAccount and
-	// HarborRun.OutputURIPrefix.
+	// set. Runs.Create then requires WithServiceAccount and fills Harbor
+	// defaults (see Runs.Create).
 	HarborRun *HarborRunConfig
 }
 
@@ -290,7 +290,8 @@ type HarborRunConfig struct {
 	BatchJob *HarborBatchJobConfig
 	// OutputURIPrefix is the Cloud Storage folder the Harbor run writes its
 	// results to (agent trajectories in ATIF format, rewards, verifier
-	// output, run state), e.g. "gs://bucket/harbor-output". Required
+	// output, run state), e.g. "gs://bucket/harbor-output". When empty,
+	// Runs.Create uses its dest argument
 	// (wire: harbor_output_config.gcs_destination.output_uri_prefix).
 	OutputURIPrefix string
 }
@@ -302,11 +303,16 @@ type HarborCodingAgent struct {
 	Agent string
 	// Model is the model the coding agent calls:
 	// projects/{project}/locations/{location}/publishers/{google|anthropic}/models/{model}.
-	// The server rejects unsupported models and lists the supported ones.
+	// Runs.Create also accepts publishers/{publisher}/models/{model},
+	// {publisher}/{model}, or a model ID starting with "gemini-" or
+	// "claude-" (e.g. "gemini-3.8-flash"), and adds the client's project
+	// and the global location. The server rejects unsupported models and
+	// lists the supported ones.
 	Model string
-	// ModelConfig is the generation config of that model. nil sends none;
-	// a non-nil empty config sends an empty one, which the docs ask for
-	// when the model does not accept a thinking level.
+	// ModelConfig is the generation config of that model. If the model
+	// accepts thinking levels, set one; otherwise an empty config. When nil,
+	// Runs.Create sends an empty config (the service requires the field and
+	// lists the valid levels if the model needs one).
 	ModelConfig *HarborModelConfig
 }
 

@@ -49,7 +49,7 @@
 - `PromptTemplate`; `InlineTemplate(t)`, `TemplateFromGCS(uri)`; `Inline()`, `GCSURI()` — R4, R12, D20
 - `InferenceConfig`, `AgentRunConfig`, `UserSimulatorConfig`, `AgentInfo`, `AgentConfig` — D48
 - `SessionInput{UserID, State}` (`AgentRunConfig.SessionInput`; wire `sessionInput{userId, sessionState}`, no app_name) — D64, D65
-- `HarborRunConfig{CodingAgent, BatchJob, OutputURIPrefix}` (`InferenceConfig.HarborRun`), `HarborCodingAgent{Agent, Model, ModelConfig}`, `HarborModelConfig{ThinkingLevel}`, `HarborBatchJobConfig{Network}`, `NetworkSpec{EnableInternetAccess, Network, Subnetwork}` — D68, D70
+- `HarborRunConfig{CodingAgent, BatchJob, OutputURIPrefix}` (`InferenceConfig.HarborRun`), `HarborCodingAgent{Agent, Model, ModelConfig}`, `HarborModelConfig{ThinkingLevel}`, `HarborBatchJobConfig{Network}`, `NetworkSpec{EnableInternetAccess, Network, Subnetwork}` — D68, D70; Runs.Create fills Harbor defaults on a copy (short agent model, empty model config, output = dest) — D71
 - `WithServiceAccount(email)` (Runs.Create; required with HarborRun, checked before sending) — R19, D69
 - `LossAnalysisConfig`, `RedTeamingConfig`, `VulnerableTool`
 - `EvaluationRun{..., DataSource, Results, InferenceConfigs, ServiceAccount, ResultItems}`, `Raw()`, `Done()`; `RunResults`; `RunState` — R11, R14

@@ -32,9 +32,15 @@ const defaultCandidate = "candidate-1"
 // WithLossAnalysisMetrics, WithLossAnalysisConfigs, WithRedTeaming,
 // WithEncryptionKey, WithServiceAccount, WithCrossRegionModel and WithRaw.
 //
-// An inference config with HarborRun needs WithServiceAccount and
-// HarborRun.OutputURIPrefix; both are checked before anything is sent
-// (WithoutValidation skips the check, e.g. when WithRaw sets them).
+// metrics may also be nil for an inference-only run, e.g. a coding agent on
+// Harbor tasks (the service requires metrics for a BigQuery source).
+//
+// An inference config with HarborRun needs WithServiceAccount, checked
+// before anything is sent (WithoutValidation skips the check, e.g. when
+// WithRaw sets it). For HarborRun, Create also expands a short
+// CodingAgent.Model (e.g. "gemini-3.8-flash") with the client's project and
+// the global location, sends an empty ModelConfig when it is nil, and uses
+// dest when OutputURIPrefix is empty; the caller's config is not changed.
 func (r *Runs) Create(ctx context.Context, data DataSource, dest string, metrics []Metric, opts ...Option) (*EvaluationRun, error) {
 	const op = opRunsCreate
 	cc, err := collect(op, opts)
@@ -151,7 +157,14 @@ func (r *Runs) Create(ctx context.Context, data DataSource, dest string, metrics
 			}
 			cfg.Model = m
 		}
-		if cfg.PromptTemplate.isZero() {
+		if cfg.HarborRun != nil {
+			// Harbor tasks have no prompt, so no default template lookup.
+			h, err := resolveHarbor(op, k, *cfg.HarborRun, dest, project)
+			if err != nil {
+				return nil, err
+			}
+			cfg.HarborRun = h
+		} else if cfg.PromptTemplate.isZero() {
 			if set, ok := data.EvaluationSet(); ok && r.c.firstItemHasPromptData(ctx, set) {
 				cfg.PromptTemplate = InlineTemplate("{prompt}")
 			}
@@ -231,17 +244,13 @@ func decodeRun(op string, m map[string]any) (*EvaluationRun, error) {
 	return out, nil
 }
 
-// validateHarbor checks the documented Harbor requirements (D69): an
-// inference config with a Harbor run needs the run's service account and
-// the Harbor output folder.
+// validateHarbor checks the documented Harbor requirement (D69): an
+// inference config with a Harbor run needs the run's service account. The
+// Harbor output folder defaults to dest (D71), so it is not checked.
 func validateHarbor(op string, cc *callConfig) error {
 	for _, k := range cc.inferenceOrder {
-		h := cc.inference[k].HarborRun
-		if h == nil {
+		if cc.inference[k].HarborRun == nil {
 			continue
-		}
-		if h.OutputURIPrefix == "" {
-			return invalid(op, fmt.Sprintf("inferenceConfigs[%q].HarborRun.OutputURIPrefix", k), "is required when HarborRun is set")
 		}
 		if cc.serviceAcct == "" {
 			return invalid(op, "WithServiceAccount", "is required when inference config %q sets HarborRun", k)
@@ -335,6 +344,63 @@ func normalizeModel(op, model, project, location string) (string, error) {
 		return prefix + "publishers/google/models/" + model, nil
 	}
 	return "", invalid(op, "model", "unrecognized model name %q: use a Gemini model name (e.g. gemini-2.5-flash) or a fully-qualified publisher-model or endpoint resource name", model)
+}
+
+// resolveHarbor mirrors _resolve_harbor_inference_config: it returns a copy
+// of h (the caller's config is never changed, so it can be reused with
+// another dest) with the coding agent's model expanded, an empty model
+// config when none is set, and dest as the output folder when none is set.
+func resolveHarbor(op, candidate string, h HarborRunConfig, dest, project string) (*HarborRunConfig, error) {
+	if h.CodingAgent != nil {
+		a := *h.CodingAgent
+		m, err := normalizeHarborAgentModel(op, fmt.Sprintf("inferenceConfigs[%q].HarborRun.CodingAgent.Model", candidate), a.Model, project)
+		if err != nil {
+			return nil, err
+		}
+		a.Model = m
+		if a.ModelConfig == nil {
+			// The service requires the field; an empty config is valid for
+			// a model without thinking levels.
+			a.ModelConfig = &HarborModelConfig{}
+		}
+		h.CodingAgent = &a
+	}
+	if h.OutputURIPrefix == "" {
+		h.OutputURIPrefix = dest
+	}
+	return &h, nil
+}
+
+// normalizeHarborAgentModel mirrors _normalize_harbor_agent_model: short
+// names (publishers/{p}/models/{m}, google/{m}, anthropic/{m}, gemini-*,
+// claude-*) get the client's project and the global location, where all
+// supported models serve. Full and unrecognized names are sent as given;
+// the server rejects unsupported models.
+func normalizeHarborAgentModel(op, field, model, project string) (string, error) {
+	if model == "" || strings.HasPrefix(model, "projects/") {
+		return model, nil
+	}
+	publisher, modelID := "", model
+	if i := strings.LastIndex(model, "/"); i >= 0 {
+		publisher, modelID = model[:i], model[i+1:]
+	}
+	var path string
+	switch {
+	case strings.HasPrefix(model, "publishers/"):
+		path = model
+	case (publisher == "google" || publisher == "anthropic") && modelID != "":
+		path = "publishers/" + publisher + "/models/" + modelID
+	case publisher == "" && strings.HasPrefix(modelID, "gemini-"):
+		path = "publishers/google/models/" + modelID
+	case publisher == "" && strings.HasPrefix(modelID, "claude-"):
+		path = "publishers/anthropic/models/" + modelID
+	default:
+		return model, nil
+	}
+	if project == "" {
+		return "", invalid(op, field, "cannot expand agent model %q to a full model name because the client has no project; set the project on the client, or pass a full name: projects/{project}/locations/{location}/publishers/{publisher}/models/{model}", model)
+	}
+	return "projects/" + project + "/locations/global/" + path, nil
 }
 
 // firstItemHasPromptData mirrors _get_default_prompt_template: errors are

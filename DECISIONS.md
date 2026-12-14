@@ -26,9 +26,9 @@ Format per the go-sdk-taste skill (v2). A human edits `status: agent` to
 - **D62** Typed import result is an `Operation.ImportedSet() (string, bool)` accessor; `Response` stays an untyped map (revisits D8, sync 5f33314b8).
 - **D64** `AgentRunConfig.SessionInput` changes from a wire map to a typed `*SessionInput{UserID, State}` (breaking field type, sync 41d1c1610).
 - **D68** Harbor run config is typed (`InferenceConfig.HarborRun *HarborRunConfig`), not Raw-only; revises D49 for this field (sync b9fe3278f).
-- **D69** New `WithServiceAccount` option on Runs.Create although the reference's create request cannot send `service_account`; Harbor requirements checked before sending (sync b9fe3278f).
+- **D69** New `WithServiceAccount` option on Runs.Create (the reference now sends `service_account` too, bcdfd1c46); Harbor service account checked before sending (sync b9fe3278f; output-folder check removed by D71).
 
-Total decisions: 70 (D1–D70), plus 19 surprises (S1–S19).
+Total decisions: 72 (D1–D72), plus 20 surprises (S1–S20).
 
 ---
 
@@ -546,12 +546,29 @@ Total decisions: 70 (D1–D70), plus 19 surprises (S1–S19).
 - confidence: med
 - blast radius: public-api
 - status: agent — needs-human
+- note (bcdfd1c46): the reference now accepts `service_account` in create_evaluation_run and sends it as top-level `serviceAccount`, exactly what `WithServiceAccount` already sends, so S19 is resolved upstream and B is no longer the reference surface. The `OutputURIPrefix` pre-send check is gone: it now defaults to `dest` (D71). The service-account check stays (D72).
 
 ### D70: Shapes of the two genai-typed Harbor fields
 - options: A) `agent_model_config` → `*HarborModelConfig{ThinkingLevel string}` (nil = unset, non-nil empty = `{}`); `harbor_output_config` → `OutputURIPrefix string` (wire `{gcs_destination:{output_uri_prefix}}`) B) `map[string]any` in wire form for both, per D48
 - pick: A — why: R22 (docs: "Only thinking_config.thinking_level is supported", other fields make creation fail, so nothing else is exposed); the docs ask for an empty config for models without a thinking level, so a pointer keeps "unset" and "empty" apart; the output doc says "The Cloud Storage folder", and Runs.Create already flattens its own OutputConfig to a `dest` prefix string. Thinking level is a plain string (no genai type in signatures, R24/D48). Other generation-config or output-config fields returned by the server are only in `Raw()`.
 - confidence: med
 - blast radius: public-api
+- status: agent
+
+## O. Sync bcdfd1c46 (Harbor defaults in create_evaluation_run, optional metrics)
+
+### D71: Where the new Harbor defaults live
+- options: A) Runs.Create fills them on a copy of each `HarborRun` (expand short `CodingAgent.Model` with the client project and the `global` location; nil `ModelConfig` → `{}`; empty `OutputURIPrefix` → `dest`), never mutating the caller's pointer; Harbor configs skip the default prompt-template lookup B) exported helper the caller runs first C) leave to the server
+- pick: A — why: mirrors `_resolve_harbor_inference_config` / `_normalize_harbor_agent_model`, which are hidden "SDK does it for you" steps like D31/D32; the reference copies so a config can be reused with another dest (oracle: `test_create_evaluation_run_reused_inference_configs_use_new_dest`), and Go's `HarborRun` is a pointer, so the copy is needed for the same guarantee. Unlike D31 (`normalizeModel`, which rejects unknown names), unrecognized agent-model names are sent as given, as the reference does (the server lists supported models). A short name without a client project fails before sending with an `*Error` naming `inferenceConfigs["<candidate>"].HarborRun.CodingAgent.Model`. This removes D69's pre-send `OutputURIPrefix` check (dest is required non-empty, so the field is always filled).
+- confidence: high
+- blast radius: behavior
+- status: agent
+
+### D72: Keep the pre-send service-account check for Harbor
+- options: A) keep D69's check (HarborRun without WithServiceAccount errors before sending; WithoutValidation skips it) B) drop it, as the reference never checks and its new unit tests create Harbor runs without a service account
+- pick: A — why: the reference docstring now says `service_account` is "Required if an inference config sets harbor_run_config" (R19: documented requirements become pre-send checks); the reference tests omit it only because they assert the request body against a mock. D69 stays as decided; this entry only records that the new tests do not change it.
+- confidence: med
+- blast radius: behavior
 - status: agent
 
 ## Surprises (reference behavior worth a look)
@@ -574,4 +591,5 @@ Total decisions: 70 (D1–D70), plus 19 surprises (S1–S19).
 - **S17** (41d1c1610) Before this commit the reference sent the whole `agentRunConfig` with snake_case keys (`agent_engine`, `session_input.state`) so `state` never reached the API field `session_state` (the commit subject calls this a fix; whether the server rejected or ignored it is not recorded); auto-built agent configs were affected only in key casing, which the API accepts. Now the keys are camelCase but the nested user-simulator and Gemini-agent values still go out snake_case (mixed casing within one object).
 - **S16** (5f33314b8) `get_import_evaluation_set_operation` accepts any operation name and does not check that it is an import: a delete operation's name decodes into an ImportEvaluationSetOperation with `response` None. Go behaves the same (`ImportedSet` ok=false). The reference's replay helper caps polling at 60 × 5 s; Go's `Wait` has no cap and relies on ctx (D54, unchanged).
 - **S18** (b552013dc) The reference's eval retry set (408, 409, 429, 499, 500, 502, 503, 504, 529) differs from core's default HTTP retry set (408, 429, 500, 502, 503, 504, 529): 409 Aborted and 499 Cancelled are retried only by the eval helpers. Irrelevant in-slice (D67), but worth knowing if client-side evaluate is ever ported.
-- **S19** (b9fe3278f) The docs require `service_account` on any run whose inference config sets `harbor_run_config`, but the reference's create-run request converter (and `create_evaluation_run` signature) has no `service_account`: it is read from responses only. Through the reference SDK a Harbor run can only be created by bypassing the converter. Go adds `WithServiceAccount` (D69). Also, `harbor_run_config` is copied as is, so its nested keys go out snake_case (D15) and the response side needed a special strip of unknown keys inside the `inference_configs` dict values; Go's decoder ignores unknown fields natively.
+- **S20** (bcdfd1c46) Harbor agent-model expansion always uses the `global` location, not the client location (all supported models serve from `global`), and it accepts names the inference-model expansion (D31) would reject; unrecognized names go out unchanged. `metrics` became optional, but the service still requires metrics for a BigQuery source, which neither SDK checks.
+- **S19** (b9fe3278f; the service-account half was fixed upstream in bcdfd1c46) The docs require `service_account` on any run whose inference config sets `harbor_run_config`, but the reference's create-run request converter (and `create_evaluation_run` signature) has no `service_account`: it is read from responses only. Through the reference SDK a Harbor run can only be created by bypassing the converter. Go adds `WithServiceAccount` (D69). Also, `harbor_run_config` is copied as is, so its nested keys go out snake_case (D15) and the response side needed a special strip of unknown keys inside the `inference_configs` dict values; Go's decoder ignores unknown fields natively.

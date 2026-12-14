@@ -218,9 +218,8 @@ func WithRaw(hook func(body map[string]any)) Option {
 
 // WithoutValidation skips the request-body checks that otherwise run after
 // WithRaw hooks (for example "exactly one import source"). Input checks on Go
-// arguments still run, except Runs.Create's Harbor requirements (service
-// account, Harbor output folder), which a WithRaw hook may supply. Accepted
-// by every call.
+// arguments still run, except Runs.Create's Harbor service-account
+// requirement, which a WithRaw hook may supply. Accepted by every call.
 func WithoutValidation() Option {
 	return Option{"WithoutValidation", allOps, func(c *callConfig) { c.noValidate = true }}
 }

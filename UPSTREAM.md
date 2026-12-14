@@ -1,7 +1,7 @@
 # Upstream reference
 
 - Repository: googleapis/python-aiplatform (`client.evals`, Agent Platform SDK)
-- Reference commit: `b9fe3278f16b4bf08c83a1d94b447b3dc0611ac6` (synced from `10e9927` via bbeab40a5: Harbor import source + import mode; 5f33314b8: get import operation by name + typed import result; 41d1c1610: session input sent as session_state, agentRunConfig keys camelCase; 0baa7b2d3: FINAL_RESPONSE_QUALITY defaults to final_response_quality_v2; b552013dc: HTTP 529 added to the eval retryable status codes, no Go code change; b9fe3278f: Harbor run config on inference configs + run service account)
+- Reference commit: `bcdfd1c46b36e503a059b07e46b9d54d5a68bcf1` (synced from `10e9927` via bbeab40a5: Harbor import source + import mode; 5f33314b8: get import operation by name + typed import result; 41d1c1610: session input sent as session_state, agentRunConfig keys camelCase; 0baa7b2d3: FINAL_RESPONSE_QUALITY defaults to final_response_quality_v2; b552013dc: HTTP 529 added to the eval retryable status codes, no Go code change; b9fe3278f: Harbor run config on inference configs + run service account; bcdfd1c46: Harbor defaults in create_evaluation_run (short agent model, empty model config, output = dest), service_account sent, metrics optional)
 - Ported slice: slice 1 (see INVENTORY.md for the exact list)
 - Files read: `evals.py`, `types/evals.py`, `types/common.py`, `_evals_common.py`,
   `_evals_constant.py`, `_evals_utils.py`, `_evals_metric_loaders.py`,
