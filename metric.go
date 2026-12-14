@@ -81,9 +81,10 @@ type SpecOption struct {
 // --- the predefined catalog (RubricMetric) ------------------------------------
 
 // Names of the predefined (API-backed) metrics, for Predefined. Without
-// WithVersion each resolves to the version the reference pins (v1, or v2 for
-// FinalResponseMatch), except FinalResponseQuality, which resolves to the
-// latest spec (final_response_quality_v2); pin it with WithVersion("v1").
+// WithVersion each resolves to its latest spec (e.g. general_quality_v3,
+// safety_v4, final_response_match_v4). The latest judges are served from the
+// us and eu multi-region endpoints; from other locations use
+// WithCrossRegionModel or pin an earlier version, e.g. WithVersion("v1").
 const (
 	GeneralQuality             = "general_quality"
 	TextQuality                = "text_quality"
@@ -104,17 +105,6 @@ const (
 	GeckoText2Video            = "gecko_text2video"
 )
 
-// pinnedVersion mirrors the RubricMetric properties of the reference.
-// FinalResponseQuality is deliberately absent: the reference resolves it
-// through latestSpec (upstream 0baa7b2d3).
-var pinnedVersion = map[string]string{
-	GeneralQuality: "v1", TextQuality: "v1", InstructionFollowing: "v1", Safety: "v1",
-	MultiTurnGeneralQuality: "v1", MultiTurnTextQuality: "v1", MultiTurnToolUseQuality: "v1",
-	MultiTurnTrajectoryQuality: "v1", MultiTurnTaskSuccess: "v1", FinalResponseMatch: "v2",
-	FinalResponseReferenceFree: "v1", Hallucination: "v1",
-	Grounding: "v1", ToolUseQuality: "v1", GeckoText2Image: "v1", GeckoText2Video: "v1",
-}
-
 // supportedPredefined mirrors SUPPORTED_PREDEFINED_METRICS.
 var supportedPredefined = setOf(
 	"general_quality_v1", "text_quality_v1", "instruction_following_v1", "grounding_v1",
@@ -128,23 +118,44 @@ var supportedPredefined = setOf(
 	"multi_turn_text_quality_v2", "tool_use_quality_v2", "final_response_quality_v2",
 	"final_response_match_v3", "final_response_reference_free_v2", "gecko_text2image_v2",
 	"gecko_text2video_v2",
+	// Latest specs (upstream dc2ec5ef8).
+	"general_quality_v3", "instruction_following_v3", "text_quality_v3", "grounding_v3",
+	"hallucination_v3", "safety_v4", "multi_turn_general_quality_v3",
+	"multi_turn_text_quality_v3", "multi_turn_task_success_v2", "multi_turn_tool_use_quality_v2",
+	"multi_turn_trajectory_quality_v3", "tool_use_quality_v3", "final_response_quality_v3",
+	"final_response_match_v4", "final_response_reference_free_v3", "gecko_text2image_v3",
+	"gecko_text2video_v3",
 )
 
-// latestSpec mirrors METRIC_LATEST_SPEC_NAME (used only for names without a
-// pinned version).
+// latestSpec mirrors METRIC_LATEST_SPEC_NAME: what a name without a version
+// resolves to.
 var latestSpec = map[string]string{
-	"general_quality": "general_quality_v2", "instruction_following": "instruction_following_v2",
-	"text_quality": "text_quality_v2", "grounding": "grounding_v2", "hallucination": "hallucination_v2",
-	"safety": "safety_v3", "multi_turn_general_quality": "multi_turn_general_quality_v2",
-	"multi_turn_text_quality": "multi_turn_text_quality_v2", "tool_use_quality": "tool_use_quality_v2",
-	"final_response_quality": "final_response_quality_v2", "final_response_match": "final_response_match_v3",
-	"final_response_reference_free": "final_response_reference_free_v2",
-	"gecko_text2image":              "gecko_text2image_v2", "gecko_text2video": "gecko_text2video_v2",
+	GeneralQuality:             "general_quality_v3",
+	InstructionFollowing:       "instruction_following_v3",
+	TextQuality:                "text_quality_v3",
+	Grounding:                  "grounding_v3",
+	Hallucination:              "hallucination_v3",
+	Safety:                     "safety_v4",
+	MultiTurnGeneralQuality:    "multi_turn_general_quality_v3",
+	MultiTurnTextQuality:       "multi_turn_text_quality_v3",
+	MultiTurnTaskSuccess:       "multi_turn_task_success_v2",
+	MultiTurnToolUseQuality:    "multi_turn_tool_use_quality_v2",
+	MultiTurnTrajectoryQuality: "multi_turn_trajectory_quality_v3",
+	ToolUseQuality:             "tool_use_quality_v3",
+	FinalResponseQuality:       "final_response_quality_v3",
+	FinalResponseMatch:         "final_response_match_v4",
+	FinalResponseReferenceFree: "final_response_reference_free_v3",
+	GeckoText2Image:            "gecko_text2image_v3",
+	GeckoText2Video:            "gecko_text2video_v3",
 }
 
 // managedAgentMetrics are the metrics supported when the agent is a Gemini
 // Agent resource.
-var managedAgentMetrics = setOf("safety_v1", "final_response_quality_v1", "final_response_quality_v2", "multi_turn_task_success_v1")
+var managedAgentMetrics = setOf(
+	"safety_v1", "safety_v4",
+	"final_response_quality_v1", "final_response_quality_v2", "final_response_quality_v3",
+	"multi_turn_task_success_v1", "multi_turn_task_success_v2",
+)
 
 var judgeSteps = setOf("intent_extraction", "rubric_generation", "rubric_validation")
 
@@ -171,7 +182,7 @@ func Predefined(name string, opts ...SpecOption) Metric {
 }
 
 // SpecName returns the API spec name a Predefined metric resolves to, e.g.
-// "general_quality_v1". It returns "" and false for other metric kinds and
+// "general_quality_v3". It returns "" and false for other metric kinds and
 // for names that are not API-predefined metrics.
 func (m Metric) SpecName() (string, bool) {
 	if m.kind != kindPredefined {
@@ -183,9 +194,6 @@ func (m Metric) SpecName() (string, bool) {
 
 func resolveSpec(name, version string) (string, bool) {
 	base := strings.ToLower(name)
-	if version == "" {
-		version = pinnedVersion[base]
-	}
 	if version != "" {
 		cand := base + "_" + strings.ToLower(version)
 		return cand, supportedPredefined[cand]

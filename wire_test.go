@@ -674,7 +674,7 @@ func TestRunsCreateModelWire(t *testing.T) {
 				{"metric":"general_quality_v2","metricConfig":{"predefinedMetricSpec":{"metric_spec_name":"general_quality_v2"}}},
 				{"metric":"my_custom_metric","metricResourceName":"`+res+`evaluationMetrics/6048"}],
 			"outputConfig":{"gcs_destination":{"output_uri_prefix":"`+gcsDest+`"}},
-			"lossAnalysisConfig":[{"metric":"multi_turn_task_success_v1","candidate":"model_1"}],
+			"lossAnalysisConfig":[{"metric":"multi_turn_task_success_v2","candidate":"model_1"}],
 			"allowCrossRegionModel":true},
 		"inferenceConfigs":{"model_1":{"model":"projects/my-project/locations/us-central1/publishers/google/models/gemini-2.5-flash","promptTemplate":{"prompt_template":"Test the {prompt}"}}},
 		"analysisConfigs":[{"red_teaming_analysis_config":{"attack_categories":["FINANCIAL_OR_CREDENTIAL_PHISHING"],"vulnerable_tools":[{"tool_name":"search_flights","json_paths":["$.flights[0].description"]}]}}],
@@ -1346,25 +1346,34 @@ func mustJSON(s string) []byte { b, _ := json.Marshal(s); return b }
 
 // --- catalog, metric validation, errors ---------------------------------------------------
 
-// Mirrors TestPrebuiltMetricLoaderVersionPinning and _get_api_metric_spec_name.
+// Mirrors TestPrebuiltMetricLoaderVersionPinning,
+// TestPrebuiltMetricLatestVersion and _get_api_metric_spec_name (dc2ec5ef8:
+// every unversioned name resolves to its latest spec).
 func TestPredefinedResolution(t *testing.T) {
 	cases := []struct {
 		m    evalsgo.Metric
 		want string
 	}{
-		{evalsgo.Predefined(evalsgo.GeneralQuality), "general_quality_v1"},
-		{evalsgo.Predefined(evalsgo.Safety), "safety_v1"},
-		{evalsgo.Predefined(evalsgo.FinalResponseMatch), "final_response_match_v2"},
-		{evalsgo.Predefined(evalsgo.Grounding), "grounding_v1"},
-		{evalsgo.Predefined(evalsgo.GeckoText2Video), "gecko_text2video_v1"},
+		// test_predefined_property_accepts_explicit_version
+		{evalsgo.Predefined(evalsgo.GeneralQuality, evalsgo.WithVersion("v1")), "general_quality_v1"},
+		{evalsgo.Predefined(evalsgo.Safety, evalsgo.WithVersion("v1")), "safety_v1"},
+		{evalsgo.Predefined(evalsgo.ToolUseQuality, evalsgo.WithVersion("v1")), "tool_use_quality_v1"},
+		{evalsgo.Predefined(evalsgo.FinalResponseMatch, evalsgo.WithVersion("v2")), "final_response_match_v2"},
+		{evalsgo.Predefined(evalsgo.GeckoText2Image, evalsgo.WithVersion("v2")), "gecko_text2image_v2"},
+		// test_earlier_version_can_be_pinned
+		{evalsgo.Predefined(evalsgo.GeneralQuality, evalsgo.WithVersion("v2")), "general_quality_v2"},
 		{evalsgo.Predefined(evalsgo.Safety, evalsgo.WithVersion("v3")), "safety_v3"},
+		{evalsgo.Predefined(evalsgo.FinalResponseMatch, evalsgo.WithVersion("v3")), "final_response_match_v3"},
+		{evalsgo.Predefined(evalsgo.MultiTurnTaskSuccess, evalsgo.WithVersion("v1")), "multi_turn_task_success_v1"},
+		// test_final_response_quality_explicit_v1
+		{evalsgo.Predefined(evalsgo.FinalResponseQuality, evalsgo.WithVersion("v1")), "final_response_quality_v1"},
+		// case-insensitive names and versions, full spec names
 		{evalsgo.Predefined("GENERAL_QUALITY", evalsgo.WithVersion("V2")), "general_quality_v2"},
 		{evalsgo.Predefined("general_quality_v2"), "general_quality_v2"},
 		{evalsgo.Predefined("multi_turn_task_success_v1"), "multi_turn_task_success_v1"},
-		// 0baa7b2d3: unversioned FinalResponseQuality resolves to the latest
-		// spec; an explicit v1 still pins v1.
-		{evalsgo.Predefined(evalsgo.FinalResponseQuality), "final_response_quality_v2"},
-		{evalsgo.Predefined(evalsgo.FinalResponseQuality, evalsgo.WithVersion("v1")), "final_response_quality_v1"},
+		// test_string_metric_name_resolves_to_latest
+		{evalsgo.Predefined("general_quality"), "general_quality_v3"},
+		{evalsgo.Predefined("GENERAL_QUALITY"), "general_quality_v3"},
 	}
 	for _, tc := range cases {
 		if got, ok := tc.m.SpecName(); !ok || got != tc.want {
@@ -1374,6 +1383,7 @@ func TestPredefinedResolution(t *testing.T) {
 	for _, bad := range []evalsgo.Metric{
 		evalsgo.Predefined("coherence"), evalsgo.Predefined("fluency"),
 		evalsgo.Predefined(evalsgo.Safety, evalsgo.WithVersion("v2")),
+		evalsgo.Predefined(evalsgo.GeneralQuality, evalsgo.WithVersion("v4")),
 	} {
 		if s, ok := bad.SpecName(); ok {
 			t.Errorf("%s: SpecName() = %q, want not ok", bad.Name(), s)
@@ -1384,16 +1394,50 @@ func TestPredefinedResolution(t *testing.T) {
 	}
 }
 
-// Mirrors test_final_response_quality_defaults_to_v2 / _explicit_v1 /
+// Mirrors TestPrebuiltMetricLatestVersion.test_unversioned_metric_resolves_to_latest
+// and test_rubric_metric_property_resolves_to_latest: every catalog constant
+// without a version resolves to its latest spec, and that spec is itself a
+// supported predefined metric (accepted as a full spec name).
+func TestPredefinedLatestVersion(t *testing.T) {
+	want := map[string]string{
+		evalsgo.GeneralQuality:             "general_quality_v3",
+		evalsgo.InstructionFollowing:       "instruction_following_v3",
+		evalsgo.TextQuality:                "text_quality_v3",
+		evalsgo.Grounding:                  "grounding_v3",
+		evalsgo.Hallucination:              "hallucination_v3",
+		evalsgo.Safety:                     "safety_v4",
+		evalsgo.MultiTurnGeneralQuality:    "multi_turn_general_quality_v3",
+		evalsgo.MultiTurnTextQuality:       "multi_turn_text_quality_v3",
+		evalsgo.MultiTurnTaskSuccess:       "multi_turn_task_success_v2",
+		evalsgo.MultiTurnToolUseQuality:    "multi_turn_tool_use_quality_v2",
+		evalsgo.MultiTurnTrajectoryQuality: "multi_turn_trajectory_quality_v3",
+		evalsgo.ToolUseQuality:             "tool_use_quality_v3",
+		evalsgo.FinalResponseQuality:       "final_response_quality_v3",
+		evalsgo.FinalResponseMatch:         "final_response_match_v4",
+		evalsgo.FinalResponseReferenceFree: "final_response_reference_free_v3",
+		evalsgo.GeckoText2Image:            "gecko_text2image_v3",
+		evalsgo.GeckoText2Video:            "gecko_text2video_v3",
+	}
+	for name, spec := range want {
+		if got, ok := evalsgo.Predefined(name).SpecName(); !ok || got != spec {
+			t.Errorf("%s: SpecName() = %q, %v; want %q", name, got, ok, spec)
+		}
+		if got, ok := evalsgo.Predefined(spec).SpecName(); !ok || got != spec {
+			t.Errorf("%s is not a supported spec name: got %q, %v", spec, got, ok)
+		}
+	}
+}
+
+// Mirrors test_final_response_quality_defaults_to_latest / _explicit_v1 /
 // _cache_isolation and the TestJudgeModelStepConfigs assertion: the default
 // and the pinned metric resolve independently, in either order, and the
 // default is what goes on the wire.
 func TestFinalResponseQualityDefault(t *testing.T) {
 	for i := 0; i < 2; i++ {
-		v2, _ := evalsgo.Predefined(evalsgo.FinalResponseQuality).SpecName()
+		latest, _ := evalsgo.Predefined(evalsgo.FinalResponseQuality).SpecName()
 		v1, _ := evalsgo.Predefined(evalsgo.FinalResponseQuality, evalsgo.WithVersion("v1")).SpecName()
-		if v2 != "final_response_quality_v2" || v1 != "final_response_quality_v1" {
-			t.Errorf("round %d: default = %q, v1 = %q", i, v2, v1)
+		if latest != "final_response_quality_v3" || v1 != "final_response_quality_v1" {
+			t.Errorf("round %d: default = %q, v1 = %q", i, latest, v1)
 		}
 	}
 	ctx, f, c := setup(t)
@@ -1402,30 +1446,48 @@ func TestFinalResponseQualityDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := f.last().Body["metrics"].([]any)[0].(map[string]any)["predefined_metric_spec"].(map[string]any)
-	if spec["metric_spec_name"] != "final_response_quality_v2" {
+	if spec["metric_spec_name"] != "final_response_quality_v3" {
 		t.Errorf("metric_spec_name = %v", spec["metric_spec_name"])
 	}
 }
 
 // Mirrors TestValidateManagedAgentMetrics.test_final_response_quality_v2_passes
-// and test_resolved_final_response_quality_passes.
-func TestManagedAgentFinalResponseQualityV2(t *testing.T) {
+// and test_resolved_default_metric_passes (dc2ec5ef8: the latest Safety,
+// FinalResponseQuality and MultiTurnTaskSuccess specs are supported for
+// Gemini Agents, as are the earlier pinned ones).
+func TestManagedAgentDefaultMetrics(t *testing.T) {
 	ctx, f, c := setup(t)
 	agent := "projects/p/locations/global/agents/a"
-	for _, m := range []evalsgo.Metric{
-		evalsgo.Predefined(evalsgo.FinalResponseQuality),
-		evalsgo.Predefined("final_response_quality_v2"),
-		evalsgo.RunMetric("final_response_quality_v2", map[string]any{"predefined_metric_spec": map[string]any{"metric_spec_name": "final_response_quality_v2"}}),
+	for _, tc := range []struct {
+		m    evalsgo.Metric
+		want string
+	}{
+		{evalsgo.Predefined(evalsgo.Safety), "safety_v4"},
+		{evalsgo.Predefined(evalsgo.FinalResponseQuality), "final_response_quality_v3"},
+		{evalsgo.Predefined(evalsgo.MultiTurnTaskSuccess), "multi_turn_task_success_v2"},
+		{evalsgo.Predefined(evalsgo.Safety, evalsgo.WithVersion("v1")), "safety_v1"},
+		{evalsgo.Predefined("final_response_quality_v2"), "final_response_quality_v2"},
+		{evalsgo.RunMetric("final_response_quality_v2", map[string]any{"predefined_metric_spec": map[string]any{"metric_spec_name": "final_response_quality_v2"}}), "final_response_quality_v2"},
 	} {
-		if _, err := c.Runs.Create(ctx, evalsgo.FromBigQuery("bq://p.d.t", evalsgo.BigQueryColumns{Prompt: "request"}), gcsDest, []evalsgo.Metric{m},
+		if _, err := c.Runs.Create(ctx, evalsgo.FromBigQuery("bq://p.d.t", evalsgo.BigQueryColumns{Prompt: "request"}), gcsDest, []evalsgo.Metric{tc.m},
 			evalsgo.WithAgent(agent), evalsgo.WithExperiment(res+"evaluationExperiments/exp-1")); err != nil {
-			t.Errorf("%s: %v", m.Name(), err)
+			t.Errorf("%s: %v", tc.m.Name(), err)
 			continue
 		}
 		got := f.last().Body["evaluationConfig"].(map[string]any)["metrics"].([]any)[0].(map[string]any)["metric"]
-		if got != "final_response_quality_v2" {
-			t.Errorf("%s: metric = %v", m.Name(), got)
+		if got != tc.want {
+			t.Errorf("%s: metric = %v, want %s", tc.m.Name(), got, tc.want)
 		}
+	}
+	// Specs outside the managed-agent set are still rejected before sending.
+	n := len(f.requests())
+	if _, err := c.Runs.Create(ctx, evalsgo.FromBigQuery("bq://p.d.t", evalsgo.BigQueryColumns{Prompt: "request"}), gcsDest,
+		[]evalsgo.Metric{evalsgo.Predefined(evalsgo.GeneralQuality)},
+		evalsgo.WithAgent(agent), evalsgo.WithExperiment(res+"evaluationExperiments/exp-1")); err == nil {
+		t.Error("general_quality_v3 accepted for a Gemini Agent")
+	}
+	if len(f.requests()) != n {
+		t.Error("rejected managed-agent metric sent requests")
 	}
 }
 
