@@ -119,3 +119,4 @@ evaluate(), run_inference(), batch_evaluate(), generate_rubrics(),
 generate_conversation_scenarios(), _generate_user_scenarios,
 generate_loss_clusters(), visualization/show(), pandas, local ADK agents,
 the AsyncEvals mirror.
+- (4019ef60f) EvaluationItemResult.harbor_task (HarborTask{dataset, task, gcs_uri}, output only; set for results of runs over HARBOR_TASK items). CandidateResult.error and CandidateResponse.error (google.rpc.Status, output only; a failed metric sets error instead of score). Read via get_evaluation_item's GCS payload; nothing new is sent.

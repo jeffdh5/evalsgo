@@ -746,6 +746,17 @@ func ExampleCandidateResult() {
 	// Output: gemini-2.5-flash general_quality_v1 0.75
 }
 
+func ExampleHarborTask() {
+	ctx, f, c := demo()
+	defer f.Close()
+	f.override["GET /storage/v1/b/eval-bucket/o/items%2Fresult_2.json"] = `{"candidateResults":[{"candidate":"coding-agent","metric":"harbor/reward","score":1}],"harborTask":{"dataset":"my-org/my-dataset","task":"task-1","gcsUri":"gs://bucket/dataset/task-1"}}`
+	it, err := c.Items.Get(ctx, "2")
+	check(err)
+	h := it.Result.HarborTask
+	fmt.Println(h.Dataset, h.Task, h.GCSURI)
+	// Output: my-org/my-dataset task-1 gs://bucket/dataset/task-1
+}
+
 func ExampleRubricVerdict() {
 	ctx, f, c := demo()
 	defer f.Close()

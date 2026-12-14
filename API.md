@@ -40,6 +40,8 @@
 - `ItemType` (`ItemRequest`, `ItemResult`, `ItemHarborTask`)
 - `EvaluationItem{..., Request, Result}`, `Raw()`, `PayloadErr()` — R11, R14, D35
 - `ItemRequestPayload`, `Prompt`, `CandidateResponse`, `ItemResultPayload`, `CandidateResult`, `RubricVerdict`, `Rubric` — D47
+- `ItemResultPayload.HarborTask *HarborTask{Dataset, Task, GCSURI}` — D78 (4019ef60f)
+- `CandidateResult.Error`, `CandidateResponse.Error` (`*Status`, output only) — D79 (4019ef60f)
 
 ## Evaluation runs
 - `(*Runs).Create(ctx, data DataSource, dest string, metrics []Metric, opts...) (*EvaluationRun, error)` — R1, R2, D18, D30–D34

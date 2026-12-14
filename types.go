@@ -155,6 +155,9 @@ type CandidateResponse struct {
 	Value     map[string]any   `json:"value,omitempty"`
 	Events    []map[string]any `json:"events,omitempty"`
 	AgentData map[string]any   `json:"agentData,omitempty"`
+	// Error is set (output only) when the model or agent failed to produce
+	// a response.
+	Error *Status `json:"error,omitempty"`
 }
 
 // UnmarshalJSON accepts camelCase and snake_case keys.
@@ -173,6 +176,9 @@ type ItemResultPayload struct {
 	Metric            string              `json:"metric,omitempty"`
 	CandidateResults  []CandidateResult   `json:"candidateResults,omitempty"`
 	Metadata          map[string]any      `json:"metadata,omitempty"`
+	// HarborTask is the Harbor task that was run (output only). It is set
+	// for the results of runs over ItemHarborTask items.
+	HarborTask *HarborTask `json:"harborTask,omitempty"`
 }
 
 // UnmarshalJSON accepts camelCase and snake_case keys.
@@ -189,12 +195,32 @@ type CandidateResult struct {
 	Explanation       string          `json:"explanation,omitempty"`
 	RubricVerdicts    []RubricVerdict `json:"rubricVerdicts,omitempty"`
 	AdditionalResults map[string]any  `json:"additionalResults,omitempty"`
+	// Error is set (output only) instead of Score when evaluating the
+	// candidate for the metric failed.
+	Error *Status `json:"error,omitempty"`
 }
 
 // UnmarshalJSON accepts camelCase and snake_case keys.
 func (r *CandidateResult) UnmarshalJSON(b []byte) error {
 	type alias CandidateResult
 	return lenientUnmarshal(b, (*alias)(r))
+}
+
+// HarborTask identifies a Harbor task.
+type HarborTask struct {
+	// Dataset is the Harbor dataset the task belongs to, in org/name
+	// format without a version, e.g. "my-org/swebench-verified".
+	Dataset string `json:"dataset,omitempty"`
+	// Task is the Harbor task name, e.g. "django__django-15098".
+	Task string `json:"task,omitempty"`
+	// GCSURI is the Cloud Storage folder containing the task.
+	GCSURI string `json:"gcsUri,omitempty"`
+}
+
+// UnmarshalJSON accepts camelCase and snake_case keys.
+func (t *HarborTask) UnmarshalJSON(b []byte) error {
+	type alias HarborTask
+	return lenientUnmarshal(b, (*alias)(t))
 }
 
 // RubricVerdict is the verdict of one rubric.

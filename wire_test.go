@@ -355,6 +355,55 @@ func TestItemsWire(t *testing.T) {
 	}
 }
 
+// Oracle: test_get_evaluation_item_reads_harbor_result_from_gcs (4019ef60f).
+func TestItemsGetHarborResult(t *testing.T) {
+	ctx, f, c := setup(t)
+	f.override["GET evaluationItems/789"] = `{"name":"projects/123/locations/us-central1/evaluationItems/789","evaluationItemType":"RESULT","gcsUri":"gs://bucket/results/result_789.json"}`
+	for _, tc := range []struct{ name, payload string }{
+		{"camelCase", `{"evaluationRun":"projects/123/locations/us-central1/evaluationRuns/456","candidateResults":[{"candidate":"coding-agent","metric":"harbor/reward","score":1.0}],"harborTask":{"dataset":"my-org/my-dataset","task":"task-1","gcsUri":"gs://bucket/dataset/task-1"}}`},
+		{"snake_case", `{"evaluation_run":"projects/123/locations/us-central1/evaluationRuns/456","candidate_results":[{"candidate":"coding-agent","metric":"harbor/reward","score":1.0}],"harbor_task":{"dataset":"my-org/my-dataset","task":"task-1","gcs_uri":"gs://bucket/dataset/task-1"}}`},
+	} {
+		f.override["GET /storage/v1/b/bucket/o/results%2Fresult_789.json"] = tc.payload
+		it, err := c.Items.Get(ctx, "projects/123/locations/us-central1/evaluationItems/789")
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantReq(t, f.last(), "GET", "/storage/v1/b/bucket/o/results%2Fresult_789.json", "alt=media")
+		score := 1.0
+		want := &evalsgo.ItemResultPayload{
+			EvaluationRun:    "projects/123/locations/us-central1/evaluationRuns/456",
+			CandidateResults: []evalsgo.CandidateResult{{Candidate: "coding-agent", Metric: "harbor/reward", Score: &score}},
+			HarborTask:       &evalsgo.HarborTask{Dataset: "my-org/my-dataset", Task: "task-1", GCSURI: "gs://bucket/dataset/task-1"},
+		}
+		if !reflect.DeepEqual(it.Result, want) {
+			t.Errorf("%s: result = %+v (payloadErr %v), want %+v", tc.name, it.Result, it.PayloadErr(), want)
+		}
+	}
+}
+
+// Oracle: test_get_evaluation_item_reads_harbor_errors_from_gcs (4019ef60f).
+func TestItemsGetHarborErrors(t *testing.T) {
+	ctx, f, c := setup(t)
+	f.override["GET evaluationItems/789"] = `{"name":"projects/123/locations/us-central1/evaluationItems/789","evaluationItemType":"RESULT","gcsUri":"gs://bucket/results/result_789.json"}`
+	agentErr := `{"code":13,"message":"NonZeroAgentExitCodeError: exit 1"}`
+	f.override["GET /storage/v1/b/bucket/o/results%2Fresult_789.json"] = `{"candidateResults":[{"candidate":"coding-agent","metric":"harbor","error":` + agentErr + `}],"request":{"candidateResponses":[{"candidate":"coding-agent","error":` + agentErr + `}]}}`
+	it, err := c.Items.Get(ctx, "projects/123/locations/us-central1/evaluationItems/789")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := &evalsgo.Status{Code: 13, Message: "NonZeroAgentExitCodeError: exit 1"}
+	r := it.Result
+	if r == nil || len(r.CandidateResults) != 1 || r.Request == nil || len(r.Request.CandidateResponses) != 1 {
+		t.Fatalf("result = %+v (payloadErr %v)", r, it.PayloadErr())
+	}
+	if got := r.CandidateResults[0].Error; !reflect.DeepEqual(got, want) || r.CandidateResults[0].Score != nil {
+		t.Errorf("candidate result error = %+v, score %v; want %+v, no score", got, r.CandidateResults[0].Score, want)
+	}
+	if got := r.Request.CandidateResponses[0].Error; !reflect.DeepEqual(got, want) {
+		t.Errorf("candidate response error = %+v, want %+v", got, want)
+	}
+}
+
 // --- experiments ------------------------------------------------------------------
 
 func TestExperimentsWire(t *testing.T) {

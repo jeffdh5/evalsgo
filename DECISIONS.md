@@ -28,9 +28,10 @@ Format per the go-sdk-taste skill (v2). A human edits `status: agent` to
 - **D68** Harbor run config is typed (`InferenceConfig.HarborRun *HarborRunConfig`), not Raw-only; revises D49 for this field (sync b9fe3278f).
 - **D73** Harbor dataset as a run data source is a fourth `DataSource` constructor `FromHarborDataset(gcsURI)`; Runs.Create imports and waits (sync 39cecd9c2).
 - **D76** Partially failed Harbor imports are reported with `slog.Warn` on the default logger (first logging in the package) (sync 39cecd9c2).
+- **D78** Harbor task on evaluation results is typed (`ItemResultPayload.HarborTask *HarborTask`), revising D49 for this field only (sync 4019ef60f).
 - **D69** New `WithServiceAccount` option on Runs.Create (the reference now sends `service_account` too, bcdfd1c46); Harbor service account checked before sending (sync b9fe3278f; output-folder check removed by D71).
 
-Total decisions: 77 (D1–D77), plus 21 surprises (S1–S21).
+Total decisions: 79 (D1–D79), plus 21 surprises (S1–S21).
 
 ---
 
@@ -66,7 +67,7 @@ Total decisions: 77 (D1–D77), plus 21 surprises (S1–S21).
 
 ### D49: Fields not typed (reachable via WithRaw / Raw())
 - options: A) type everything B) type the common path, raw for the rest
-- pick: B — (41d1c1610: AgentRunConfig.session_input is now typed, see D64; b9fe3278f: EvaluationRunInferenceConfig.harbor_run_config and EvaluationRun.service_account are typed, see D68–D70) untyped: EvaluationRunInferenceConfig.agent_config (EvaluationRunAgentConfig), EvaluationRunConfig.autorater_config / prompt_template, EvaluationRun.evaluationConfig / analysisConfigs / evaluation_set_snapshot details, HarborTask/HarborDataset, comet/metricx results, multimodal InstanceData.contents and content_map_instance, rubric_enhanced_contents
+- pick: B — (41d1c1610: AgentRunConfig.session_input is now typed, see D64; b9fe3278f: EvaluationRunInferenceConfig.harbor_run_config and EvaluationRun.service_account are typed, see D68–D70) untyped: EvaluationRunInferenceConfig.agent_config (EvaluationRunAgentConfig), EvaluationRunConfig.autorater_config / prompt_template, EvaluationRun.evaluationConfig / analysisConfigs / evaluation_set_snapshot details, HarborTask/HarborDataset (4019ef60f: except `EvaluationItemResult.harbor_task`, typed, see D78), comet/metricx results, multimodal InstanceData.contents and content_map_instance, rubric_enhanced_contents
 - confidence: med
 - blast radius: public-api
 - status: agent — needs-human
@@ -609,6 +610,22 @@ Total decisions: 77 (D1–D77), plus 21 surprises (S1–S21).
 - pick: A — why: oracle `test_create_evaluation_run_does_not_send_extra_body_to_import` (extra_body holds CreateEvaluationRun fields, so the import must not get it); WithRaw is Go's per-call body escape hatch (D46), the same role. The import body is built internally, so WithoutValidation does not affect it.
 - confidence: high
 - blast radius: behavior
+- status: agent
+
+## Q. Sync 4019ef60f (Harbor task and error fields on evaluation item results)
+
+### D78: Typed or Raw-only Harbor task on evaluation results
+- options: A) new `HarborTask{Dataset, Task, GCSURI}` type and `ItemResultPayload.HarborTask *HarborTask`, decoded from camel or snake keys B) keep HarborTask untyped per D49 (`map[string]any` field on ItemResultPayload) C) don't expose it
+- pick: A — why: D49 relied on Raw() as the escape hatch, but the result payload is read from Cloud Storage and is not in `EvaluationItem.Raw()` (D35), so B/C would leave the field unreachable or untyped with no fallback (R14); the reference oracle (`test_get_evaluation_item_reads_harbor_result_from_gcs`) asserts the typed parse, as D68 did for the run config. Three plain strings, no genai types (R24). Output only, so no pre-send checks (the "Required." docs on dataset/task describe the server resource). Not done here: the existing `EvaluationItem.harbor_task` (HARBOR_TASK items, older reference field) stays Raw-only; typing it now would be easy with this type, but it is not part of this commit.
+- confidence: med
+- blast radius: public-api
+- status: agent — needs-human
+
+### D79: Shape of the new error fields on candidate results/responses
+- options: A) `Error *Status` on `CandidateResult` and `CandidateResponse` (nil = no error) B) `map[string]any` C) also an `Err() error` accessor
+- pick: A — why: `EvaluationItem.Error` already maps google.rpc.Status to `*Status` (D45/D47 precedent), and a pointer keeps "no error" distinct; `Score` stays nil when the metric failed (reference: "Set instead of `score`"). C adds API the reference doesn't have. `CandidateResponse` is only decoded (from GCS payloads), so the field never goes on the wire from Go.
+- confidence: high
+- blast radius: public-api
 - status: agent
 
 ## Surprises (reference behavior worth a look)
