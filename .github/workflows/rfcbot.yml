@@ -1,0 +1,76 @@
+# Fast-follows the reference Python SDK and ships changes by lazy consensus.
+# How it works and how to steer it: rfcs/README.md. Bot code: github.com/jeffdh5/go-sdk-factory/tree/main/bot
+name: rfcbot
+
+on:
+  schedule:
+    - cron: "23 */3 * * *"   # every 3 hours: sweep open bot PRs, then look upstream
+  issue_comment:
+    types: [created]          # react quickly to feedback and /rfc commands
+  pull_request_review:
+    types: [submitted]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "log what it would do, change nothing"
+        type: boolean
+        default: false
+
+concurrency:
+  group: rfcbot
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  bot:
+    # comment events: only human comments on PRs (bot comments carry the rfcbot marker)
+    if: >-
+      github.event_name != 'issue_comment' ||
+      (github.event.issue.pull_request && !contains(github.event.comment.body, '<!-- rfcbot -->'))
+    runs-on: ubuntu-latest
+    env:
+      # A fine-grained PAT (contents + pull requests: read/write on this repo) lets bot PRs
+      # trigger CI. Without it the default token works, but CI won't run on bot PRs
+      # (the bot still runs build/vet/test itself before pushing).
+      GH_TOKEN: ${{ secrets.RFCBOT_TOKEN || github.token }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      AGENT_CMD: ${{ vars.AGENT_CMD || 'claude -p --allowedTools Bash,Read,Edit,Write,Glob,Grep' }}
+      RFCBOT_KIT: ${{ github.workspace }}/.kit
+      DRY: ${{ inputs.dry_run && '--dry-run' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.RFCBOT_TOKEN || github.token }}
+
+      - uses: actions/checkout@v4
+        with:
+          repository: jeffdh5/go-sdk-factory
+          path: .kit
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install the coding agent
+        run: npm install -g @anthropic-ai/claude-code
+
+      - name: Git identity
+        run: |
+          git config user.name "rfcbot"
+          git config user.email "rfcbot@users.noreply.github.com"
+
+      - name: Sweep open bot PRs
+        run: python3 .kit/bot/rfcbot.py sweep $DRY
+
+      - name: Look upstream
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: python3 .kit/bot/rfcbot.py watch $DRY
