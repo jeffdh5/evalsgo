@@ -1,4 +1,4 @@
-module github.com/OWNER/evalsgo
+module github.com/jeffdh5/evalsgo
 
 go 1.25
 
