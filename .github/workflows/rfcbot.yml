@@ -27,10 +27,15 @@ permissions:
 
 jobs:
   bot:
-    # comment events: only human comments on PRs (bot comments carry the rfcbot marker)
+    # comment/review events: only from people with write access, only on PRs, never the bot's own.
+    # (the bot re-checks author association per comment too; this just avoids useless runs)
     if: >-
-      github.event_name != 'issue_comment' ||
-      (github.event.issue.pull_request && !contains(github.event.comment.body, '<!-- rfcbot -->'))
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
+       !contains(github.event.comment.body, '<!-- rfcbot -->')) ||
+      (github.event_name == 'pull_request_review' &&
+       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association))
     runs-on: ubuntu-latest
     env:
       # A fine-grained PAT (contents + pull requests: read/write on this repo) lets bot PRs
@@ -45,12 +50,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          token: ${{ secrets.RFCBOT_TOKEN || github.token }}
+          persist-credentials: false   # the agent works in this checkout; only the bot pushes
 
       - uses: actions/checkout@v4
         with:
           repository: jeffdh5/go-sdk-factory
           path: .kit
+          persist-credentials: false
 
       - uses: actions/setup-go@v5
         with:
