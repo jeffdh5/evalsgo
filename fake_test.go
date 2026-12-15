@@ -15,7 +15,7 @@ import (
 	"strings"
 	"sync"
 
-	"evalsgo"
+	"github.com/OWNER/evalsgo"
 
 	"google.golang.org/genai"
 )

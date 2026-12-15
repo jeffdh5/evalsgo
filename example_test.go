@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"sort"
 
-	"evalsgo"
+	"github.com/OWNER/evalsgo"
 
 	"google.golang.org/genai"
 )

@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"evalsgo"
+	"github.com/OWNER/evalsgo"
 
 	"google.golang.org/genai"
 )
