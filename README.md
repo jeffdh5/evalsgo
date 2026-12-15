@@ -34,5 +34,8 @@ runnable version (offline, against a local fake): `go run ./examples/quickstart`
 - every judgment call: [DECISIONS.md](DECISIONS.md). upstream commit it tracks: [UPSTREAM.md](UPSTREAM.md). skipped Python-only features: [SKIPPED.md](SKIPPED.md)
 - `git log` shows the initial port and one commit per synced upstream change
 
+## maintained by an AI agent
+this SDK is maintained by an AI agent with human design review. new upstream changes arrive as PRs; anything that changes the public API comes as an RFC first, and changes ship by lazy consensus (no unresolved feedback after the review window). removals and renames always need an explicit human approval. how it works and how to weigh in: [rfcs/README.md](rfcs/README.md).
+
 ## license
 Apache-2.0. see [NOTICE](NOTICE).

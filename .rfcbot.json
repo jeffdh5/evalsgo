@@ -1,0 +1,11 @@
+{
+  "upstream": "https://github.com/googleapis/python-aiplatform",
+  "upstream_branch": "main",
+  "watch_paths": ["agentplatform/_genai/", "tests/unit/agentplatform/"],
+  "public_files": ["agentplatform/_genai/evals.py", "agentplatform/_genai/types/evals.py"],
+  "scope_file": ".rfcbot/scope.txt",
+  "rfc_window_hours": 72,
+  "sync_window_hours": 24,
+  "impl_window_hours": 24,
+  "rfc_dir": "rfcs"
+}

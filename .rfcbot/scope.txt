@@ -1,0 +1,23 @@
+# reference methods covered by the Go port (slice 1)
+create_evaluation_set
+get_evaluation_set
+list_evaluation_sets
+delete_evaluation_set
+import_evaluation_set
+get_import_evaluation_set_operation
+create_evaluation_item
+get_evaluation_item
+create_evaluation_run
+get_evaluation_run
+create_evaluation_experiment
+get_evaluation_experiment
+list_evaluation_experiments
+update_evaluation_experiment
+delete_evaluation_experiment
+create_evaluation_metric
+get_evaluation_metric
+list_evaluation_metrics
+delete_evaluation_metric
+evaluate_instances
+RubricMetric
+PrebuiltMetric
