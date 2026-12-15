@@ -31,11 +31,9 @@ Format per the go-sdk-taste skill (v2). A human edits `status: agent` to
 - **D78** Harbor task on evaluation results is typed (`ItemResultPayload.HarborTask *HarborTask`), revising D49 for this field only (sync 4019ef60f).
 - **D69** New `WithServiceAccount` option on Runs.Create (the reference now sends `service_account` too, bcdfd1c46); Harbor service account checked before sending (sync b9fe3278f; output-folder check removed by D71).
 
-- **D82** No pre-send region check and no automatic cross-region for the new latest-version judges (served only from us/eu); unversioned metrics from other locations now fail server-side unless the caller pins a version or sets WithCrossRegionModel (sync dc2ec5ef8).
-
 - **D80** Harbor reward aggregates (`harbor_result` mean/stdev/failed count, renamed item metrics, candidate-over-item error) are not ported: they live only in the reference's client-side EvaluationResult, which Go does not build (D16/D36); inputs stay reachable raw (sync 981e63eb7).
 
-Total decisions: 82 (D1–D82), plus 23 surprises (S1–S23).
+Total decisions: 80 (D1–D80), plus 22 surprises (S1–S22).
 
 ---
 
@@ -209,7 +207,6 @@ Total decisions: 82 (D1–D82), plus 23 surprises (S1–S23).
 - blast radius: public-api
 - status: agent — needs-human
 - note (0baa7b2d3): the reference unpinned FINAL_RESPONSE_QUALITY, so `Predefined(FinalResponseQuality)` now resolves through METRIC_LATEST_SPEC_NAME to `final_response_quality_v2`; every other property keeps its pin. Rule A unchanged (it already says "the version the reference's property pins"); see D66.
-- note (dc2ec5ef8): the reference removed every remaining pin, so option B is now the reference behavior: every unversioned catalog name resolves through METRIC_LATEST_SPEC_NAME to its latest spec (general_quality_v3, safety_v4, final_response_match_v4, ...). Go's `pinnedVersion` table is gone; see D81/D82. The catalog/GCS/GROUNDEDNESS parts of this entry are unchanged.
 
 ### D23: Metric validation
 - options: A) mirror pydantic validators (name non-empty and lower-cased; LLM template non-blank; sampling 1..32; CodeExecution must contain `def evaluate`; Registered name must match `projects/*/locations/*/evaluationMetrics/*`; step judge keys intent_extraction/rubric_generation/rubric_validation) B) server-side only
@@ -414,7 +411,6 @@ Total decisions: 82 (D1–D82), plus 23 surprises (S1–S23).
 ### D28: Managed-agent metric check
 - options: A) check resolved spec names (Predefined(Safety) → safety_v1 passes) B) mirror the reference, which checks pre-resolution names and so rejects every RubricMetric object (name "SAFETY" → "safety")
 - pick: A — B looks like a reference bug (S5); Registered/LLM/Code names and RunMetric names behave as in the reference
-- note (dc2ec5ef8): `safety_v4`, `final_response_quality_v3` and `multi_turn_task_success_v2` added, so the new unversioned defaults of Safety/FinalResponseQuality/MultiTurnTaskSuccess pass for Gemini Agents (the reference's new test resolves them first, agreeing with A).
 - note (0baa7b2d3): `final_response_quality_v2` added to the supported set, as in the reference. Under A, `Predefined(FinalResponseQuality)` with a Gemini Agent resolves to v2 and passes (the reference's new test resolves the RubricMetric first, so it agrees with A on this case; S5 still holds for unresolved objects).
 - confidence: low
 - blast radius: behavior
@@ -644,28 +640,12 @@ Total decisions: 82 (D1–D82), plus 23 surprises (S1–S23).
 - blast radius: public-api
 - status: agent — needs-human
 
-## S. Sync dc2ec5ef8 (predefined metrics default to their latest versions)
-
-### D81: Follow the new unversioned defaults for every catalog metric
-- options: A) follow the reference: drop all pins, unversioned `Predefined(X)` (and plain names like "general_quality") resolve to METRIC_LATEST_SPEC_NAME (17 entries, 3 new: multi_turn_task_success, multi_turn_tool_use_quality, multi_turn_trajectory_quality); `WithVersion` pins any earlier version B) keep Go's v1/v2 pins for existing callers and document WithVersion for the latest
-- pick: A — why: same reasoning as D66 (defaults are reference business logic; the commit is a deliberate default change whose migration is "pin a version"); oracles TestPrebuiltMetricLatestVersion, test_predefined_property_accepts_explicit_version, test_earlier_version_can_be_pinned, test_grounding_resolves_to_latest. No API change (same constants, same option); every Go caller that relied on the default silently gets a different judge spec, exactly as reference users do. Explicit full spec names and WithVersion are unaffected. Loss-analysis metric names derived from Predefined metrics (D29) follow the new default too.
-- confidence: high
-- blast radius: behavior
-- status: agent
-
-### D82: Region availability of the latest judges
-- options: A) change nothing beyond docs: the catalog doc comment says the latest judges are served from us/eu and names WithCrossRegionModel / WithVersion as the remedies; the server reports the error B) pre-send check: unversioned Predefined metric + client location not us/eu/global and no WithCrossRegionModel → error C) silently set allowCrossRegionModel when a latest-version metric is used outside us/eu D) resolve to the earlier (v2/v1) spec outside us/eu
-- pick: A — why: the reference only documents the constraint (commit body, METRIC_LATEST_SPEC_NAME comment) and has no client-side check; B would encode a server-side region list that can change and is not stated as a hard API limit (R19 covers documented limits, but here the remedy is a flag the server honours, so the server is the authority); C/D invent business logic. Cost: with a regional client (e.g. us-central1, this package's test default) an unversioned metric now fails at the server instead of working, for Score and Runs.Create alike. Note `WithCrossRegionModel` is accepted only by Runs.Create and Score, which are the only calls that send predefined metrics.
-- confidence: med
-- blast radius: behavior
-- status: agent — needs-human
-
 ## Surprises (reference behavior worth a look)
 
 - **S1** `_CustomCodeExecutionSpec_to_vertex` maps `remote_custom_function` to the snake key `evaluation_function` while `evaluation_function` becomes `evaluationFunction`. Mirrored.
 - **S2** `_EvaluationInstance_to_vertex` sends `agent_data` as `agent_eval_data`; `_RubricBasedMetricSpec_to_vertex` nests `inline_rubrics` as `inline_rubrics.rubrics`. Mirrored.
 - **S3** `create_evaluation_metric(metric=RubricMetric.X)` always raises: `t_metric_for_registry` has no predefined branch.
-- **S4** (obsolete since dc2ec5ef8, see S23) `METRIC_LATEST_SPEC_NAME` is unreachable through RubricMetric: every name in it has a property pinned to v1/v2, although its comment says unversioned → latest. The tests confirm pinning. (0baa7b2d3: FINAL_RESPONSE_QUALITY is now the one exception that reaches it.)
+- **S4** `METRIC_LATEST_SPEC_NAME` is unreachable through RubricMetric: every name in it has a property pinned to v1/v2, although its comment says unversioned → latest. The tests confirm pinning. (0baa7b2d3: FINAL_RESPONSE_QUALITY is now the one exception that reaches it.)
 - **S5** `_validate_managed_agent_metrics` reads `.name` of lazy RubricMetric objects (`"SAFETY"`), so every RubricMetric is rejected for Gemini Agents. See D28.
 - **S6** `:evaluateInstances` is a relative path, so the URL is `.../locations/{l}/:evaluateInstances` (with a slash). The recorded replays imply the backend accepts it.
 - **S7** evaluateInstances bodies carry `"metric_spec_parameters": null`.
@@ -684,4 +664,3 @@ Total decisions: 82 (D1–D82), plus 23 surprises (S1–S23).
 - **S19** (b9fe3278f; the service-account half was fixed upstream in bcdfd1c46) The docs require `service_account` on any run whose inference config sets `harbor_run_config`, but the reference's create-run request converter (and `create_evaluation_run` signature) has no `service_account`: it is read from responses only. Through the reference SDK a Harbor run can only be created by bypassing the converter. Go adds `WithServiceAccount` (D69). Also, `harbor_run_config` is copied as is, so its nested keys go out snake_case (D15) and the response side needed a special strip of unknown keys inside the `inference_configs` dict values; Go's decoder ignores unknown fields natively.
 - **S21** (39cecd9c2) In the reference only Harbor configs and managed-agent metrics are checked before the Harbor import; metric resolution, loss-config candidate inference, inference-model normalization and experiment auto-creation all happen after it, so their errors leave an orphaned evaluation set (Go checks first, D74). The "Set only one of" check exists only in the Harbor branch: `evaluation_set` + `bigquery_request_set` together is still not checked client-side. `failedItemCount` arrives as an int64 string and is parsed with `int(...)`.
 - **S22** (981e63eb7) Harbor stdev in the reference: a single-key dataset metric (`{"mean":x}`) takes each task's *first* reward value whatever its name, a task with no reward (failed, missing candidate) counts as 0, and items without a Harbor task are ignored, while `mean_score` is Harbor's own value, so the SDK cannot check that its stdev covers the same tasks as the mean. Summary metric keys are split on the *last* `/`, so a candidate name containing `/` still works; `harbor_failed_items` is truncated with `int(...)`.
-- **S23** (dc2ec5ef8) Before this commit every RubricMetric property passed an explicit v1/v2, so METRIC_LATEST_SPEC_NAME was reachable only via plain string names (S4). Now properties and strings agree on "latest", so S4 no longer applies. The latest judges are documented as us/eu-only, yet nothing client-side checks the location (D82). The client-side tool-use warning for `tool_use_quality` now fires for every version (prefix match), not just v1; that handler belongs to the out-of-slice client-side evaluate (D17).

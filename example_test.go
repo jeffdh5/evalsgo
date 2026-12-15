@@ -342,7 +342,7 @@ func ExampleWithLossAnalysisMetrics() {
 	check(err)
 	cfg := f.last().Body["evaluationConfig"].(map[string]any)
 	fmt.Println(cfg["lossAnalysisConfig"])
-	// Output: [map[candidate:candidate-1 metric:multi_turn_task_success_v2]]
+	// Output: [map[candidate:candidate-1 metric:multi_turn_task_success_v1]]
 }
 
 func ExampleWithLossAnalysisConfigs() {
@@ -956,7 +956,7 @@ func ExampleMetric_SpecName() {
 	s, ok = evalsgo.Predefined(evalsgo.GeneralQuality, evalsgo.WithVersion("v2")).SpecName()
 	fmt.Println(s, ok)
 	// Output:
-	// general_quality_v3 true
+	// general_quality_v1 true
 	// general_quality_v2 true
 }
 
@@ -976,9 +976,9 @@ func ExampleGeneralQuality() {
 		fmt.Println(s)
 	}
 	// Output:
-	// general_quality_v3
-	// final_response_match_v4
-	// multi_turn_task_success_v2
+	// general_quality_v1
+	// final_response_match_v2
+	// multi_turn_task_success_v1
 }
 
 func ExampleLLM() {
@@ -1038,7 +1038,7 @@ func ExampleWithVersion() {
 
 func ExampleWithSpecParameters() {
 	fmt.Println(scoreBody(evalsgo.Predefined(evalsgo.GeneralQuality, evalsgo.WithSpecParameters(map[string]any{"guidelines": "Be brief."}))))
-	// Output: map[predefined_metric_spec:map[metric_spec_name:general_quality_v3 metric_spec_parameters:map[guidelines:Be brief.]]]
+	// Output: map[predefined_metric_spec:map[metric_spec_name:general_quality_v1 metric_spec_parameters:map[guidelines:Be brief.]]]
 }
 
 func ExampleWithStepJudge() {
