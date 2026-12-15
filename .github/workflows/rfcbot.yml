@@ -22,6 +22,7 @@ permissions:
   contents: write
   pull-requests: write
   issues: write
+  actions: write   # dispatch CI on bot branches (pushes by the Actions token don't trigger it)
   id-token: write   # GitHub OIDC token, exchanged for a short-lived Anthropic token (no API key stored anywhere)
 
 jobs:
