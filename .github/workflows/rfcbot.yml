@@ -6,9 +6,7 @@ on:
   schedule:
     - cron: "23 */3 * * *"   # every 3 hours: sweep open bot PRs, then look upstream
   issue_comment:
-    types: [created]          # react quickly to feedback and /rfc commands
-  pull_request_review:
-    types: [submitted]
+    types: [created]          # react quickly to feedback and /rfc commands (reviews are picked up by the next sweep)
   workflow_dispatch:
     inputs:
       dry_run:
@@ -24,25 +22,30 @@ permissions:
   contents: write
   pull-requests: write
   issues: write
+  id-token: write   # GitHub OIDC token, exchanged for a short-lived Anthropic token (no API key stored anywhere)
 
 jobs:
   bot:
-    # comment/review events: only from people with write access, only on PRs, never the bot's own.
+    # comment events: only from people with write access, only on PRs, never the bot's own.
     # (the bot re-checks author association per comment too; this just avoids useless runs)
     if: >-
       github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
-       !contains(github.event.comment.body, '<!-- rfcbot -->')) ||
-      (github.event_name == 'pull_request_review' &&
-       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association))
+       !contains(github.event.comment.body, '<!-- rfcbot -->'))
     runs-on: ubuntu-latest
     env:
       # A fine-grained PAT (contents + pull requests: read/write on this repo) lets bot PRs
       # trigger CI. Without it the default token works, but CI won't run on bot PRs
       # (the bot still runs build/vet/test itself before pushing).
       GH_TOKEN: ${{ secrets.RFCBOT_TOKEN || github.token }}
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      # Claude API via workload identity federation (Claude Console → Workload identity, rule evalsgo-rfcbot).
+      # Only runs of this workflow on main in jeffdh5/evalsgo can get a token; spend is capped by the rfcbot workspace.
+      ANTHROPIC_FEDERATION_RULE_ID: fdrl_01Gzg1siwguVkG5LFShBThTo
+      ANTHROPIC_ORGANIZATION_ID: 696ca8a6-96ba-4bf6-80e4-d9dbe60b671b
+      ANTHROPIC_SERVICE_ACCOUNT_ID: svac_01G2ms71AiVzoaBJgcxGvZmm
+      ANTHROPIC_WORKSPACE_ID: wrkspc_01XWmWBt6i4mFyM3DHyQFeTh
+      ANTHROPIC_IDENTITY_TOKEN_FILE: ${{ runner.temp }}/anthropic-oidc.jwt
       AGENT_CMD: ${{ vars.AGENT_CMD || 'claude -p --allowedTools Bash,Read,Edit,Write,Glob,Grep' }}
       RFCBOT_KIT: ${{ github.workspace }}/.kit
       DRY: ${{ inputs.dry_run && '--dry-run' || '' }}
