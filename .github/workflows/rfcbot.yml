@@ -45,7 +45,7 @@ jobs:
       ANTHROPIC_ORGANIZATION_ID: 696ca8a6-96ba-4bf6-80e4-d9dbe60b671b
       ANTHROPIC_SERVICE_ACCOUNT_ID: svac_01G2ms71AiVzoaBJgcxGvZmm
       ANTHROPIC_WORKSPACE_ID: wrkspc_01XWmWBt6i4mFyM3DHyQFeTh
-      ANTHROPIC_IDENTITY_TOKEN_FILE: ${{ runner.temp }}/anthropic-oidc.jwt
+      ANTHROPIC_IDENTITY_TOKEN_FILE: /tmp/anthropic-oidc.jwt
       AGENT_CMD: ${{ vars.AGENT_CMD || 'claude -p --allowedTools Bash,Read,Edit,Write,Glob,Grep' }}
       RFCBOT_KIT: ${{ github.workspace }}/.kit
       DRY: ${{ inputs.dry_run && '--dry-run' || '' }}
