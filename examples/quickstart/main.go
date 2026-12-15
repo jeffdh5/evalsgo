@@ -12,7 +12,7 @@ import (
 	"log"
 	"time"
 
-	"github.com/OWNER/evalsgo"
+	"github.com/jeffdh5/evalsgo"
 
 	"google.golang.org/genai"
 )
