@@ -35,7 +35,7 @@ runnable version (offline, against a local fake): `go run ./examples/quickstart`
 - `git log` shows the initial port and one commit per synced upstream change
 
 ## maintained by an AI agent
-this SDK is maintained by an AI agent with human design review. new upstream changes arrive as PRs; anything that changes the public API comes as an RFC first, and changes ship by lazy consensus (no unresolved feedback after the review window). removals and renames always need an explicit human approval. how it works and how to weigh in: [rfcs/README.md](rfcs/README.md).
+this SDK is maintained by an AI agent with human design review. new upstream changes arrive as PRs; anything that changes the public API comes as an RFC first, and changes ship by lazy consensus (no unresolved feedback after the review window). removals and renames always need an explicit human approval. how it works: [rfcs/README.md](rfcs/README.md). how humans steer the design: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## license
 Apache-2.0. see [NOTICE](NOTICE).
