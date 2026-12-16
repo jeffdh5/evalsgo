@@ -56,6 +56,8 @@ jobs:
           for b in patch minor major; do [ "$b" != "${{ steps.m.outputs.bump }}" ] && gh pr edit "$pr" --remove-label "semver:$b" >/dev/null 2>&1 || true; done
           [ "${{ steps.m.outputs.bump }}" = none ] && exit 0
           gh pr edit "$pr" --add-label "semver:${{ steps.m.outputs.bump }}"
+          gh label create breaking --force --color fbca04 >/dev/null
+          if [ "${{ steps.m.outputs.breaking }}" = true ]; then gh pr edit "$pr" --add-label breaking; else gh pr edit "$pr" --remove-label breaking >/dev/null 2>&1 || true; fi
           if [ "${{ steps.m.outputs.bump }}" = major ]; then
             { echo "**breaking API change** vs ${{ steps.m.outputs.base }} (measured by apidiff). this can't merge on silence and won't be tagged automatically: it needs a maintainer's explicit approval and ships in the next major. see RELEASING.md."
               echo; echo '```'; cat /tmp/api.txt; echo '```'; } > /tmp/body.md

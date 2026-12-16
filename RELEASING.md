@@ -39,6 +39,8 @@ tl;dr: the agent ships patches and minors on its own. **majors are human design 
 - older majors get a patch only for a security fix or a wire break where the old version stops working against the live API
 - that matches how à la carte SDKs get used: teams pin a version that works and catch up when they choose
 
-## where we are now
-- `v0.x`: no compat promise yet (Go's convention for v0)
-- **`v1.0.0` = the first human design pass.** after that, majors follow the rules above
+## where we are now: v0
+- `v0.x` = no compat promise (Go's convention). the agent iterates freely and **breaking changes ship as minors** (`v0.3.0 → v0.4.0`), labeled `breaking` so they're easy to spot in the release notes
+- patches and minors get tagged automatically, so keep throwing stuff at it
+- **`v1.0.0` is the human gate**: when you're happy with the design, run `/release major`. from then on, breaking = major = needs a human, as described above
+- one rule stays on even in v0: bot PRs that **remove or rename** something upstream removed still need an explicit `/rfc approve` (that's rfcbot's removal rule, not versioning)
