@@ -1,0 +1,33 @@
+name: deprecation review
+
+# rebuilds the "Deprecation review" issue from DEPRECATIONS.md: the bot deprecates,
+# a human removes or undeprecates. monthly, on changes to the file, or by hand.
+on:
+  schedule:
+    - cron: "17 15 1 * *"
+  push:
+    branches: [main]
+    paths: [DEPRECATIONS.md]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: jeffdh5/go-sdk-factory
+          path: .kit
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: python3 .kit/bot/deprecations.py .

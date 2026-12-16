@@ -29,10 +29,15 @@ tl;dr: the agent ships patches and minors on its own. **majors are human design 
 - v1 and v2 can be imported in the same program, so a team can migrate one file at a time
 - the design pass PR includes: an RFC listing every breaking change and why, a migration section in the CHANGELOG, and the decisions it closed in `DECISIONS.md`
 
-## deprecate before you delete
-- upstream removes or renames something → the Go side marks it `// Deprecated: use X.` in a minor (R28)
-- the actual removal only happens in the next major
-- so nobody gets a surprise break inside a major
+## the bot deprecates, a human removes
+- the bot **never** deletes, renames or re-signs exported API. CI enforces it: any bot PR that apidiff calls breaking (`semver:major`, or `breaking` in v0) can't merge without a human
+- upstream removes or renames something → the bot marks the Go side `// Deprecated: …` with either a replacement or "planned for removal", in a patch/minor
+- it also **caps what depends on it**: every exported thing that takes, returns or only serves the deprecated one gets pointed at the replacement or deprecated too, so nothing new forces you onto it
+- each one gets an entry in [DEPRECATIONS.md](DEPRECATIONS.md)
+- **the removal gate is the deprecation review**: a `Deprecation review` issue, rebuilt monthly from DEPRECATIONS.md, lists every live deprecation with its age, replacement, what it affects, and how many public modules depend on this one (deps.dev). you go down the list and for each:
+  - **remove it**: your own PR. it's breaking, so in v1+ it ships in the next major
+  - **undeprecate it**: delete the `Deprecated:` paragraph, set `status: kept`
+  - or leave it, and it shows up again next month
 
 ## support
 - **only the latest major follows upstream.** older majors are frozen: they keep working, they just stop getting new features
@@ -43,4 +48,4 @@ tl;dr: the agent ships patches and minors on its own. **majors are human design 
 - `v0.x` = no compat promise (Go's convention). the agent iterates freely and **breaking changes ship as minors** (`v0.3.0 → v0.4.0`), labeled `breaking` so they're easy to spot in the release notes
 - patches and minors get tagged automatically, so keep throwing stuff at it
 - **`v1.0.0` is the human gate**: when you're happy with the design, run `/release major`. from then on, breaking = major = needs a human, as described above
-- one rule stays on even in v0: bot PRs that **remove or rename** something upstream removed still need an explicit `/rfc approve` (that's rfcbot's removal rule, not versioning)
+- even in v0, the bot can't break API on its own: it deprecates, you remove (see above)
