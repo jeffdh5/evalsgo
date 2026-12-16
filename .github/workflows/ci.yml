@@ -58,8 +58,17 @@ jobs:
           gh pr edit "$pr" --add-label "semver:${{ steps.m.outputs.bump }}"
           gh label create breaking --force --color fbca04 >/dev/null
           if [ "${{ steps.m.outputs.breaking }}" = true ]; then gh pr edit "$pr" --add-label breaking; else gh pr edit "$pr" --remove-label breaking >/dev/null 2>&1 || true; fi
-          if [ "${{ steps.m.outputs.bump }}" = major ]; then
-            { echo "**breaking API change** vs ${{ steps.m.outputs.base }} (measured by apidiff). this can't merge on silence and won't be tagged automatically: it needs a maintainer's explicit approval and ships in the next major. see RELEASING.md."
+          if [ "${{ steps.m.outputs.breaking }}" = true ]; then
+            # breaking is called out in the title (release notes use PR titles) and a comment
+            title=$(gh pr view "$pr" --json title -q .title)
+            case "$title" in BREAKING:*) ;; *) gh pr edit "$pr" --title "BREAKING: $title" ;; esac
+            if [ "${{ steps.m.outputs.bump }}" = major ]; then
+              note="this needs a maintainer's explicit approval and ships in the next major (see RELEASING.md)."
+            else
+              note="we're in v0, so this is allowed and merges normally. it ships as a minor and shows up as BREAKING in the release notes."
+            fi
+            { echo "**breaking API change** vs ${{ steps.m.outputs.base }}, measured by apidiff. $note"
+              echo; echo "apidiff only sees API shape. if documented behavior changed too, say so in the description."
               echo; echo '```'; cat /tmp/api.txt; echo '```'; } > /tmp/body.md
             gh pr comment "$pr" --body-file /tmp/body.md
           fi

@@ -29,8 +29,18 @@ tl;dr: the agent ships patches and minors on its own. **majors are human design 
 - v1 and v2 can be imported in the same program, so a team can migrate one file at a time
 - the design pass PR includes: an RFC listing every breaking change and why, a migration section in the CHANGELOG, and the decisions it closed in `DECISIONS.md`
 
-## the bot deprecates, a human removes
-- the bot **never** deletes, renames or re-signs exported API. CI enforces it: any bot PR that apidiff calls breaking (`semver:major`, or `breaking` in v0) can't merge without a human
+## breaking vs behavior change vs bug fix
+every bot PR sorts each change into one bucket, and breaking ones are loud:
+- **BREAKING**: removes/renames/re-signs exported API, *or* changes behavior that was advertised (doc comments, README, API.md, examples)
+- **behavior change**: different behavior that was never promised. called out, not breaking
+- **bug fix**: now does what the docs already said
+- **feature**: additive
+- breaking PRs get a `BREAKING: ` title (so release notes show it), a `breaking` label, and a `## Breaking changes` section with the migration
+- two independent checks: apidiff in CI catches API breaks; the agent catches advertised-behavior breaks apidiff can't see
+
+## v1+: the bot deprecates, a human removes
+(in v0 the bot just removes things, see "where we are now")
+- from v1.0.0 on, the bot **never** deletes, renames or re-signs exported API. CI enforces it: a bot PR apidiff calls breaking (`semver:major`) can't merge without a human
 - upstream removes or renames something → the bot marks the Go side `// Deprecated: …` with either a replacement or "planned for removal", in a patch/minor
 - it also **caps what depends on it**: every exported thing that takes, returns or only serves the deprecated one gets pointed at the replacement or deprecated too, so nothing new forces you onto it
 - each one gets an entry in [DEPRECATIONS.md](DEPRECATIONS.md)
@@ -48,4 +58,4 @@ tl;dr: the agent ships patches and minors on its own. **majors are human design 
 - `v0.x` = no compat promise (Go's convention). the agent iterates freely and **breaking changes ship as minors** (`v0.3.0 → v0.4.0`), labeled `breaking` so they're easy to spot in the release notes
 - patches and minors get tagged automatically, so keep throwing stuff at it
 - **`v1.0.0` is the human gate**: when you're happy with the design, run `/release major`. from then on, breaking = major = needs a human, as described above
-- even in v0, the bot can't break API on its own: it deprecates, you remove (see above)
+- **breaking changes are fine in v0.** when upstream removes something, the bot removes it too rather than keeping dead API around. it's just loudly labeled BREAKING and merges like anything else
