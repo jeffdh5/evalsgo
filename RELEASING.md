@@ -16,9 +16,13 @@ tl;dr: the agent ships patches and minors on its own. **majors are human design 
 - **major** (`v1 → v2`): anything apidiff calls breaking. **never automatic**
 
 ## who releases what
-- patches and minors: tagged automatically when a bot PR merges
-- majors: only from a human design pass, started with `/release major` by a maintainer
-- a bot PR that turns out breaking doesn't merge into the current major. it gets parked for the next design pass
+- patches and minors: tagged automatically when main moves (`.github/workflows/release.yml`, using `semver.sh` from go-sdk-factory). github release notes are generated from the merged PRs
+- every PR gets a `semver:patch|minor|major` label from CI, with the apidiff report on majors
+- **majors always need a human.** a PR labeled `semver:major` never merges on silence (rfcbot treats it like a removal), and main is never auto-tagged with a breaking change
+- to cut a major after the design pass, a maintainer does one of these:
+  - comment `/release major` on any issue or PR
+  - or Actions → release → Run workflow → tick "cut the next major"
+  - from v0 it tags `v1.0.0`. from v1+ it opens a PR that moves the import path to `/vN`; merging that PR tags `vN.0.0`
 
 ## how a major works in Go
 - the module path gets a suffix: `github.com/jeffdh5/evalsgo/v2`. users change their import to opt in

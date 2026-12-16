@@ -1,0 +1,95 @@
+name: release
+
+# patch/minor: tagged automatically when main moves (bump measured by apidiff, not the agent).
+# rfcbot dispatches this after it merges (its pushes do not trigger workflows).
+# major: only by a maintainer, via "/release major" on any issue/PR or the Run workflow button.
+on:
+  push:
+    branches: [main]
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      major:
+        description: cut the next major (human design pass done)
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: release
+
+jobs:
+  release:
+    if: >
+      github.event_name != 'issue_comment' ||
+      (startsWith(github.event.comment.body, '/release major') &&
+       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: jeffdh5/go-sdk-factory
+          path: .kit
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go install golang.org/x/exp/cmd/apidiff@latest
+      - name: git identity
+        run: |
+          git config user.name "rfcbot"
+          git config user.email "rfcbot@users.noreply.github.com"
+      - name: decide and tag
+        run: |
+          set -euo pipefail
+          git fetch -q --tags origin
+          out=$(.kit/bot/semver.sh . 2>/tmp/api.txt); echo "$out"
+          cut=false; eval "$(echo "$out" | tr ' ' '\n')"   # bump base next cut
+          want_major=false
+          if [ "${{ github.event_name }}" = issue_comment ] || [ "${{ inputs.major }}" = true ]; then want_major=true; fi
+
+          if [ "$want_major" = true ]; then
+            cur=${base#v}; cur=${cur%%.*}
+            if [ "$cur" = 0 ]; then
+              # v0 -> v1: same import path, just tag
+              next=v1.0.0
+            else
+              n=$((cur+1)); mod=$(go list -m); root=${mod%/v[0-9]*}
+              if [ "$mod" != "$root/v$n" ]; then
+                # vN needs a new import path: open a PR that rewrites it; merging it tags vN.0.0
+                br="release/v$n"; git checkout -q -B "$br"
+                go mod edit -module "$root/v$n"
+                grep -rl --include='*.go' "\"$mod" . | grep -v '^./.kit/' | xargs -r sed -i "s#\"$mod\([/\"]\)#\"$root/v$n\1#g"
+                go build ./... && go test ./...
+                git commit -qam "release v$n: module path $root/v$n"
+                git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$br"
+                gh pr create --head "$br" --title "release v$n.0.0" --label "semver:major" \
+                  --body "cuts **v$n**: new import path \`$root/v$n\`. merge after the design-pass RFC and CHANGELOG migration notes are in. merging tags v$n.0.0 (see RELEASING.md)."
+                gh workflow run ci.yml --ref "$br" || true
+                exit 0
+              fi
+              next=v$n.0.0
+            fi
+          else
+            case "$bump" in
+              none) echo "nothing to release"; exit 0 ;;
+              major)
+                if [ "$cut" != true ]; then
+                  echo "::warning::breaking API change on main without a cut major; not tagging. run /release major after the design pass."
+                  cat /tmp/api.txt; exit 0
+                fi ;;
+            esac
+          fi
+          git tag -a "$next" -m "$next"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$next"
+          gh release create "$next" --generate-notes --notes-start-tag "$base" --title "$next"
