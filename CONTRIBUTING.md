@@ -36,3 +36,6 @@ tl;dr: **humans own the design, the agent writes the code.** the agent proposes,
 - read the RFC and its needs-human list before the window ends if you care about the outcome. lazy consensus only works if the people who'd object actually look
 - before approving, check that the diff doesn't add dependencies (`go.mod`), network calls, `os/exec`, `unsafe` or file writes the upstream change doesn't explain
 - use `/rfc hold` if you're out and something big is open, rather than letting the clock run
+
+## versions
+- the agent ships patches and minors. breaking changes wait for a **human design pass** and ship as a new major (`/v2`, `/v3`…). design suggestions from issues and outside RFCs get folded in there. details: [RELEASING.md](RELEASING.md)
