@@ -35,7 +35,7 @@ every bot PR sorts each change into one bucket, and breaking ones are loud:
 - **behavior change**: different behavior that was never promised. called out, not breaking
 - **bug fix**: now does what the docs already said
 - **feature**: additive
-- breaking PRs get a `BREAKING: ` title (so release notes show it), a `breaking` label, and a `## Breaking changes` section with the migration
+- PR titles are conventional commits (`feat:`, `fix:`, `refactor:`…). breaking ones get a `!` (`refactor!: drop X`), a `breaking` label, and a `## Breaking changes` section with the migration. release notes come from PR titles, so the `!` shows there too
 - two independent checks: apidiff in CI catches API breaks; the agent catches advertised-behavior breaks apidiff can't see
 
 ## v1+: the bot deprecates, a human removes
@@ -58,4 +58,4 @@ every bot PR sorts each change into one bucket, and breaking ones are loud:
 - `v0.x` = no compat promise (Go's convention). the agent iterates freely and **breaking changes ship as minors** (`v0.3.0 → v0.4.0`), labeled `breaking` so they're easy to spot in the release notes
 - patches and minors get tagged automatically, so keep throwing stuff at it
 - **`v1.0.0` is the human gate**: when you're happy with the design, run `/release major`. from then on, breaking = major = needs a human, as described above
-- **breaking changes are fine in v0.** when upstream removes something, the bot removes it too rather than keeping dead API around. it's just loudly labeled BREAKING and merges like anything else
+- **breaking changes are fine in v0.** when upstream removes something, the bot removes it too rather than keeping dead API around. it's just marked with a `!` in the title (`refactor!: …`) + a `breaking` label and merges like anything else

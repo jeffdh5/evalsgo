@@ -20,7 +20,7 @@ tl;dr: **humans own the design, the agent writes the code.** the agent proposes,
 ## what silence means
 - sync PRs (no new public surface): merged after 24h with no unresolved feedback
 - RFC PRs: accepted after 72h with no unresolved feedback
-- **v0:** breaking changes merge on silence like anything else, but they're titled `BREAKING:` and labeled, so read those ones
+- **v0:** breaking changes merge on silence like anything else, but they're marked with a `!` in the title (`refactor!: …`) and a `breaking` label, so read those ones
 - **v1+:** the bot never removes public API. upstream removals become deprecations, and removing them is a human call in the monthly `Deprecation review` issue. a bot PR CI measures as breaking needs `/rfc approve` or an approving review (see RELEASING.md)
 - one bot PR is open at a time, so a held PR pauses everything behind it. that's on purpose
 
