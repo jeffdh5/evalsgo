@@ -1342,6 +1342,30 @@ func TestScoreWire(t *testing.T) {
 	}
 }
 
+// Mirrors test_custom_code_execution_metric_sends_custom_fields,
+// test_registered_metric_sends_custom_fields and
+// test_build_evaluation_instance_sends_custom_fields_without_template
+// (0e4099733): custom instance fields reach every metric kind, even when
+// no prompt template references them.
+func TestScoreSendsOtherForEveryMetricKind(t *testing.T) {
+	ctx, f, c := setup(t)
+	metrics := map[string]evalsgo.Metric{
+		"code":       evalsgo.CodeExecution("code_metric", "def evaluate(instance):\n  return 1.0"),
+		"registered": evalsgo.Registered("registered_metric", "projects/p/locations/l/evaluationMetrics/m"),
+		"llm":        evalsgo.LLM("fluency", "Rate fluency: {response}"),
+		"predefined": evalsgo.Predefined(evalsgo.Safety),
+	}
+	for name, m := range metrics {
+		in := evalsgo.Instance{Prompt: "p", Response: "r", Other: map[string]string{"golden_schema": "CREATE TABLE t"}}
+		if _, err := c.Score(ctx, evalsgo.MetricInstance(in, m)); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		inst, _ := f.last().Body["instance"].(map[string]any)
+		wantBody(t, inst, `{"prompt":{"text":"p"},"response":{"text":"r"},
+			"otherData":{"map_instance":{"golden_schema":{"text":"CREATE TABLE t"}}}}`)
+	}
+}
+
 func mustJSON(s string) []byte { b, _ := json.Marshal(s); return b }
 
 // --- catalog, metric validation, errors ---------------------------------------------------

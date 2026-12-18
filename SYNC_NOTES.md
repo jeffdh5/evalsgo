@@ -1,23 +1,36 @@
-# Sync notes: bb3da8640 (docs: refresh discovery docstrings and Gemini platform support notes)
+change-type: chore
+
+# Sync notes: 0e4099733 (feat: Send all custom EvalCase fields to metrics in evaluate())
 
 ## Change summary (language-neutral)
-- Behavior: unchanged. Wire format: unchanged. Types and fields: unchanged (no field added, removed, renamed or retyped; no alias or enum change). Defaults: unchanged.
-- Only field descriptions in `types/common.py` and `types/evals.py` changed: multi-line docstrings joined into one line; empty `next_page_token` descriptions filled in ("A token to retrieve the next page of results."); list-response fields described as "... in the requested page"; some descriptions prefixed with "Optional."/"Required."; a few reworded (Harbor coding agent, VM config, NetworkSpec network/subnetwork, registered metric resource name).
-- The one change that reads like a rule: `GeminiAgentConfig.gemini_agent` is now documented as "Required.", with an example resource name.
+- Scope: only the client-side `evaluate()` metric handlers (`_evals_metric_handlers.py`). These turn an `EvalCase` into an `EvaluationInstance`. No generated converter, type, enum or default changed.
+- Behavior: every custom (extra, non-schema) `EvalCase` field now goes into `other_data.map_instance` under its own name, as JSON/text contents. Before, only fields named by an LLM metric's prompt template were sent. Extra fields named like a standard field (`prompt`, `response`, `reference`, `context`, `agent_data`) are not copied in as custom fields. `context` itself still goes under `context`, as before.
+- Schema fields such as `conversation_history`, `user_scenario` and `system_instruction` are still sent only when a template references them.
+- Missing values (NaN/None) are skipped for custom fields, `context` and template-referenced fields. Array-like values (numpy arrays, Series) are turned into lists first.
+- JSON encoding of dict/list values now copes with values plain JSON can't encode: arrays become lists, datetimes become ISO-8601 strings, pydantic models become their JSON dump, and anything else becomes `str()` (e.g. Decimal → `"1.5"`).
+- The custom-code-execution and registered-metric handlers now send `other_data` too. Before, they never did.
+- Wire format: unchanged (same `other_data.map_instance` shape). It is just filled in more often.
 
 ## What it means for Go
-- Nothing to port. The "Required" `gemini_agent` is already enforced by the Go shape: `AgentRunConfig.GeminiAgent` is a plain string, and `geminiAgentConfig` is only sent when it is non-empty (run_types.go, `wire()`), so a Gemini agent config without an agent name can't be expressed.
-- The Go doc comments on the touched fields (e.g. `NetworkSpec.Network` / `Subnetwork`) are still accurate, so they were left alone to keep the diff small.
+- No library code change. Go does not port client-side `evaluate()` or `EvalCase` (D17, D16), so the code that changed has no Go counterpart.
+- The closest Go path is `Client.Score(MetricInstance(Instance, Metric))`, and it already does what the commit adds:
+  - `Instance.Other` is sent verbatim as `otherData.map_instance`, with no filtering against the prompt template.
+  - `Instance.wire` doesn't look at the metric kind, so Registered and CodeExecution metrics have always got `otherData`. That is the gap the reference just closed.
+- The numpy/datetime/Decimal/NaN encoding is pandas/Python-only (R25). `Instance.Other` is `map[string]string`, so the caller does the encoding.
+- Classification: none of the buckets apply to Go. No exported identifier, behavior or doc changed. Only a test was added.
 
 ## Files changed
-- UPSTREAM.md: reference commit → bb3da8640 (also lists dc2ec5ef8 in the sync history, which the last sync left out).
-- SYNC_NOTES.md: this file.
+- `wire_test.go`: new test.
+- `UPSTREAM.md`: reference commit → 0e40997339b56a4aef113ce6dc8572ecb8debab3.
+- `SYNC_NOTES.md`: this file.
 
 ## Tests added / updated
-- None. The commit has no test changes and no behavior to pin.
+- `TestScoreSendsOtherForEveryMetricKind` mirrors `test_custom_code_execution_metric_sends_custom_fields`, `test_registered_metric_sends_custom_fields` and `test_build_evaluation_instance_sends_custom_fields_without_template`. It checks that an `Other` field the template doesn't reference reaches the request for CodeExecution, Registered, LLM and Predefined metrics.
 
 ## New ledger entries
-- None. This commit raises no new judgment call.
+- None. D17 (evaluate() out of slice) and D39 (`Instance` with a caller-filled `Other` map) already cover it.
 
 ## Skipped
-- All docstring rewording in the reference types. It has no effect on behavior, and the existing Go comments still hold.
+- The EvalCase → other_data assembly (`_build_other_data`), `_json_default` and the array/NaN handling in `_value_to_content_list`. All of these belong to the out-of-slice client-side `evaluate()` (D17) and to pandas/numpy input types (D16/R25).
+- `API.md` / `BETA.md`: unchanged, because the public surface didn't change.
+- The upstream diff had no instructions aimed at the agent.
