@@ -1366,6 +1366,20 @@ func TestScoreSendsOtherForEveryMetricKind(t *testing.T) {
 	}
 }
 
+// Mirrors test_registered_metric_sends_interactions_data_source (8f44f6d65):
+// a registered metric scores an instance that carries only an interaction
+// link (no response), sent as interactionsDataSource without agent data.
+func TestScoreRegisteredMetricSendsInteraction(t *testing.T) {
+	ctx, f, c := setup(t)
+	m := evalsgo.Registered("registered_metric", "projects/p/locations/l/evaluationMetrics/m")
+	in := evalsgo.Instance{Prompt: "p", Interaction: &evalsgo.InteractionSource{Interaction: "projects/p/locations/l/interactions/i"}}
+	if _, err := c.Score(ctx, evalsgo.MetricInstance(in, m)); err != nil {
+		t.Fatal(err)
+	}
+	wantBody(t, f.last().Body, `{"metricSources":[{"metric_resource_name":"projects/p/locations/l/evaluationMetrics/m"}],
+		"instance":{"prompt":{"text":"p"},"interactionsDataSource":{"interaction":"projects/p/locations/l/interactions/i"}}}`)
+}
+
 func mustJSON(s string) []byte { b, _ := json.Marshal(s); return b }
 
 // --- catalog, metric validation, errors ---------------------------------------------------
