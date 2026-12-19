@@ -1,36 +1,34 @@
 change-type: chore
 
-# Sync notes: 0e4099733 (feat: Send all custom EvalCase fields to metrics in evaluate())
+# Sync notes: 8f44f6d65 (fix: Send interactions_data_source for registered metrics in evaluate())
 
 ## Change summary (language-neutral)
-- Scope: only the client-side `evaluate()` metric handlers (`_evals_metric_handlers.py`). These turn an `EvalCase` into an `EvaluationInstance`. No generated converter, type, enum or default changed.
-- Behavior: every custom (extra, non-schema) `EvalCase` field now goes into `other_data.map_instance` under its own name, as JSON/text contents. Before, only fields named by an LLM metric's prompt template were sent. Extra fields named like a standard field (`prompt`, `response`, `reference`, `context`, `agent_data`) are not copied in as custom fields. `context` itself still goes under `context`, as before.
-- Schema fields such as `conversation_history`, `user_scenario` and `system_instruction` are still sent only when a template references them.
-- Missing values (NaN/None) are skipped for custom fields, `context` and template-referenced fields. Array-like values (numpy arrays, Series) are turned into lists first.
-- JSON encoding of dict/list values now copes with values plain JSON can't encode: arrays become lists, datetimes become ISO-8601 strings, pydantic models become their JSON dump, and anything else becomes `str()` (e.g. Decimal → `"1.5"`).
-- The custom-code-execution and registered-metric handlers now send `other_data` too. Before, they never did.
-- Wire format: unchanged (same `other_data.map_instance` shape). It is just filled in more often.
+- Scope: only the registered-metric handler of client-side `evaluate()` (`RegisteredMetricHandler` in `_evals_metric_handlers.py`). No generated converter, type, enum or default changed.
+- Behavior: if an `EvalCase` has `interactions_data_source`, the handler now copies it into the `EvaluationInstance` it sends. Before this commit, the handler dropped it.
+- When `interactions_data_source` is set, `agent_data` is not sent, even if the eval case has `intermediate_events` / `agent_info` that would otherwise produce it. The backend builds agent data from the interaction itself.
+- Validation: a case with no response content no longer fails with "Response content missing" when it has `interactions_data_source`. Before, only `agent_data` exempted it.
+- Wire format: unchanged. `interactions_data_source` was already a field of `EvaluationInstance`, and registered metrics now fill it in.
 
 ## What it means for Go
-- No library code change. Go does not port client-side `evaluate()` or `EvalCase` (D17, D16), so the code that changed has no Go counterpart.
-- The closest Go path is `Client.Score(MetricInstance(Instance, Metric))`, and it already does what the commit adds:
-  - `Instance.Other` is sent verbatim as `otherData.map_instance`, with no filtering against the prompt template.
-  - `Instance.wire` doesn't look at the metric kind, so Registered and CodeExecution metrics have always got `otherData`. That is the gap the reference just closed.
-- The numpy/datetime/Decimal/NaN encoding is pandas/Python-only (R25). `Instance.Other` is `map[string]string`, so the caller does the encoding.
+- No library code change. Go does not port client-side `evaluate()` or `EvalCase` (D17), so the code that changed has no Go counterpart.
+- The closest Go path is `Client.Score(MetricInstance(Instance, Registered(...)))`. It already does what the commit adds:
+  - `Instance.wire` doesn't depend on the metric kind. `Instance.Interaction` has always been sent as `interactionsDataSource` for Registered metrics.
+  - Go has never required `Response` before sending a request, so an instance that carries only an interaction is accepted.
+  - Go never builds agent data from other fields. The caller sets `AgentData` explicitly. If the caller sets both `AgentData` and `Interaction`, Go rejects the call before sending (D39, following the documented exclusivity). The reference instead drops the agent data it built itself. That difference already existed and is unchanged here, so there is no new decision.
 - Classification: none of the buckets apply to Go. No exported identifier, behavior or doc changed. Only a test was added.
 
 ## Files changed
 - `wire_test.go`: new test.
-- `UPSTREAM.md`: reference commit → 0e40997339b56a4aef113ce6dc8572ecb8debab3.
+- `UPSTREAM.md`: reference commit → 8f44f6d6531e4c469bdb278c6cad665c52c7425c.
 - `SYNC_NOTES.md`: this file.
 
 ## Tests added / updated
-- `TestScoreSendsOtherForEveryMetricKind` mirrors `test_custom_code_execution_metric_sends_custom_fields`, `test_registered_metric_sends_custom_fields` and `test_build_evaluation_instance_sends_custom_fields_without_template`. It checks that an `Other` field the template doesn't reference reaches the request for CodeExecution, Registered, LLM and Predefined metrics.
+- `TestScoreRegisteredMetricSendsInteraction` mirrors `test_registered_metric_sends_interactions_data_source`. It sends a Registered metric with an instance that has a prompt and an interaction but no response. It checks that the request goes out through `metricSources`, with `interactionsDataSource` and no `agent_eval_data`.
 
 ## New ledger entries
-- None. D17 (evaluate() out of slice) and D39 (`Instance` with a caller-filled `Other` map) already cover it.
+- None. D17 (evaluate() out of slice) and D39 (Interaction vs AgentData exclusivity, checked before sending) already cover it.
 
 ## Skipped
-- The EvalCase → other_data assembly (`_build_other_data`), `_json_default` and the array/NaN handling in `_value_to_content_list`. All of these belong to the out-of-slice client-side `evaluate()` (D17) and to pandas/numpy input types (D16/R25).
+- The `RegisteredMetricHandler` changes themselves: the response-missing check and how agent_data is derived from `intermediate_events` / `agent_info`. They belong to the out-of-slice client-side `evaluate()` (D17).
 - `API.md` / `BETA.md`: unchanged, because the public surface didn't change.
 - The upstream diff had no instructions aimed at the agent.
