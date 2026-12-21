@@ -1380,6 +1380,38 @@ func TestScoreRegisteredMetricSendsInteraction(t *testing.T) {
 		"instance":{"prompt":{"text":"p"},"interactionsDataSource":{"interaction":"projects/p/locations/l/interactions/i"}}}`)
 }
 
+// Mirrors test_llm_metric_accepts_interaction_only_case and
+// test_handler_accepts_interaction_only_case (fabbfb2b9): an LLM metric
+// scores an instance with only an interaction (no response, no agent data).
+func TestScoreLLMMetricInteractionOnly(t *testing.T) {
+	ctx, f, c := setup(t)
+	m := evalsgo.LLM("trace_check", "Grade: {agent_data}")
+	in := evalsgo.Instance{Interaction: &evalsgo.InteractionSource{Interaction: "projects/p/locations/global/interactions/i"}}
+	if _, err := c.Score(ctx, evalsgo.MetricInstance(in, m)); err != nil {
+		t.Fatal(err)
+	}
+	wantBody(t, f.last().Body, `{"metrics":[{"llm_based_metric_spec":{"metric_prompt_template":"Grade: {agent_data}"}}],
+		"instance":{"interactionsDataSource":{"interaction":"projects/p/locations/global/interactions/i"}}}`)
+}
+
+// Mirrors test_llm_metric_rejects_empty_interactions_data_source
+// (fabbfb2b9): an interaction source without an interaction name does not
+// count, and nothing is sent.
+func TestScoreLLMMetricEmptyInteractionRejected(t *testing.T) {
+	ctx, f, c := setup(t)
+	m := evalsgo.LLM("trace_check", "Grade: {agent_data}")
+	in := evalsgo.Instance{Interaction: &evalsgo.InteractionSource{}}
+	n := len(f.requests())
+	_, err := c.Score(ctx, evalsgo.MetricInstance(in, m))
+	var e *evalsgo.Error
+	if !errors.As(err, &e) || e.Field != "instance.interactions_data_source.interaction" {
+		t.Fatalf("err = %v, want validation error on the interaction field", err)
+	}
+	if got := len(f.requests()); got != n {
+		t.Errorf("requests sent = %d, want %d", got, n)
+	}
+}
+
 func mustJSON(s string) []byte { b, _ := json.Marshal(s); return b }
 
 // --- catalog, metric validation, errors ---------------------------------------------------

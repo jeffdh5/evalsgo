@@ -1,34 +1,34 @@
 change-type: chore
 
-# Sync notes: 8f44f6d65 (fix: Send interactions_data_source for registered metrics in evaluate())
+# Sync notes: fabbfb2b9 (fix: Accept interactions_data_source for LLM metrics in evaluate())
 
 ## Change summary (language-neutral)
-- Scope: only the registered-metric handler of client-side `evaluate()` (`RegisteredMetricHandler` in `_evals_metric_handlers.py`). No generated converter, type, enum or default changed.
-- Behavior: if an `EvalCase` has `interactions_data_source`, the handler now copies it into the `EvaluationInstance` it sends. Before this commit, the handler dropped it.
-- When `interactions_data_source` is set, `agent_data` is not sent, even if the eval case has `intermediate_events` / `agent_info` that would otherwise produce it. The backend builds agent data from the interaction itself.
-- Validation: a case with no response content no longer fails with "Response content missing" when it has `interactions_data_source`. Before, only `agent_data` exempted it.
-- Wire format: unchanged. `interactions_data_source` was already a field of `EvaluationInstance`, and registered metrics now fill it in.
+- Scope: only the LLM metric handlers of client-side `evaluate()` (`LLMMetricHandler`, `StepBasedLLMMetricHandler` in `_evals_metric_handlers.py`). No generated converter, type, enum, wire field or default changed.
+- Behavior: before sending, these handlers fail a case with "Response content missing for candidate N" if it has no response content. They now skip that error when the case names an interaction (`interactions_data_source.interaction` is non-empty). For step-based LLM metrics, `agent_data` already skipped it, and an interaction now does too.
+- An `interactions_data_source` with an empty `interaction` doesn't count. The case still fails with "Response content missing", and nothing is sent.
+- Wire format: unchanged. An interaction-only case is sent with `interactionsDataSource` and no `agent_eval_data`.
 
 ## What it means for Go
-- No library code change. Go does not port client-side `evaluate()` or `EvalCase` (D17), so the code that changed has no Go counterpart.
-- The closest Go path is `Client.Score(MetricInstance(Instance, Registered(...)))`. It already does what the commit adds:
-  - `Instance.wire` doesn't depend on the metric kind. `Instance.Interaction` has always been sent as `interactionsDataSource` for Registered metrics.
-  - Go has never required `Response` before sending a request, so an instance that carries only an interaction is accepted.
-  - Go never builds agent data from other fields. The caller sets `AgentData` explicitly. If the caller sets both `AgentData` and `Interaction`, Go rejects the call before sending (D39, following the documented exclusivity). The reference instead drops the agent data it built itself. That difference already existed and is unchanged here, so there is no new decision.
-- Classification: none of the buckets apply to Go. No exported identifier, behavior or doc changed. Only a test was added.
+- No library code change. Go doesn't port client-side `evaluate()` or `EvalCase` (D17), so the changed handlers have no Go counterpart.
+- The closest Go path is `Client.Score(MetricInstance(Instance, LLM(...)))`. It already behaves the way the commit makes the reference behave:
+  - Go has never required `Instance.Response` for any metric kind, so an instance with only an `Interaction` is accepted and sent as `interactionsDataSource` with no `agent_eval_data`.
+  - An `InteractionSource` with an empty `Interaction` is already rejected before sending (D39: `interaction` is required by the docs). The error names the interaction field rather than "response missing", and that wording difference already existed.
+- Go has no separate step-based LLM metric constructor, so the step-based half of the change has nothing to port beyond what the tests below cover.
+- Classification: none of the buckets apply to Go. No exported identifier, behavior or doc changed. Only tests were added.
 
 ## Files changed
-- `wire_test.go`: new test.
-- `UPSTREAM.md`: reference commit → 8f44f6d6531e4c469bdb278c6cad665c52c7425c.
+- `wire_test.go`: two new tests.
+- `UPSTREAM.md`: reference commit → fabbfb2b9ecd87cd878d6ffc4432b382c30f61d5.
 - `SYNC_NOTES.md`: this file.
 
 ## Tests added / updated
-- `TestScoreRegisteredMetricSendsInteraction` mirrors `test_registered_metric_sends_interactions_data_source`. It sends a Registered metric with an instance that has a prompt and an interaction but no response. It checks that the request goes out through `metricSources`, with `interactionsDataSource` and no `agent_eval_data`.
+- `TestScoreLLMMetricInteractionOnly` mirrors `test_llm_metric_accepts_interaction_only_case` and `test_handler_accepts_interaction_only_case`. It sends an LLM metric with an instance that has only an interaction, and checks that the request goes out with `interactionsDataSource` and no `agent_eval_data`.
+- `TestScoreLLMMetricEmptyInteractionRejected` mirrors `test_llm_metric_rejects_empty_interactions_data_source`. It checks that an empty interaction source gets a validation error and that no request is sent.
 
 ## New ledger entries
-- None. D17 (evaluate() out of slice) and D39 (Interaction vs AgentData exclusivity, checked before sending) already cover it.
+- None. D17 (evaluate() out of slice) and D39 (interaction required, checked before sending) already cover it.
 
 ## Skipped
-- The `RegisteredMetricHandler` changes themselves: the response-missing check and how agent_data is derived from `intermediate_events` / `agent_info`. They belong to the out-of-slice client-side `evaluate()` (D17).
+- The handler changes themselves (the response-missing check in `evaluate()`): they belong to the out-of-slice client-side `evaluate()` (D17).
 - `API.md` / `BETA.md`: unchanged, because the public surface didn't change.
 - The upstream diff had no instructions aimed at the agent.
