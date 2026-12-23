@@ -1412,6 +1412,25 @@ func TestScoreLLMMetricEmptyInteractionRejected(t *testing.T) {
 	}
 }
 
+// Mirrors test_compute_metrics_runs_interaction_only_case and
+// test_resolves_interaction_without_agent_skips_agent_fetch (95787e62a): an
+// interaction with no agent is scored in a single request that names no
+// agent; neither the interaction nor a placeholder agent is fetched.
+func TestScoreInteractionWithoutAgentSendsOneRequest(t *testing.T) {
+	ctx, f, c := setup(t)
+	m := evalsgo.Registered("registered_metric", "projects/p/locations/l/evaluationMetrics/m")
+	in := evalsgo.Instance{Interaction: &evalsgo.InteractionSource{Interaction: "projects/p/locations/l/interactions/i"}}
+	n := len(f.requests())
+	if _, err := c.Score(ctx, evalsgo.MetricInstance(in, m)); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(f.requests()) - n; got != 1 {
+		t.Errorf("requests sent = %d, want 1", got)
+	}
+	wantBody(t, f.last().Body, `{"metricSources":[{"metric_resource_name":"projects/p/locations/l/evaluationMetrics/m"}],
+		"instance":{"interactionsDataSource":{"interaction":"projects/p/locations/l/interactions/i"}}}`)
+}
+
 func mustJSON(s string) []byte { b, _ := json.Marshal(s); return b }
 
 // --- catalog, metric validation, errors ---------------------------------------------------
