@@ -800,6 +800,51 @@ func TestRunsGetHarborSummaryMetricsStayWireForm(t *testing.T) {
 	}
 }
 
+// Sync bcefa4f2d: the reference's Harbor stdev now counts a result item with
+// no result as a task with no reward. Go does not compute the stdev (D80), so
+// pin that callers can: such items stay in ResultItems, told apart by
+// PayloadErr and an empty Result. Oracle inputs:
+// test_get_evaluation_run_uses_zero_reward_of_unread_harbor_result.
+func TestRunsGetHarborKeepsUnreadResultItems(t *testing.T) {
+	for _, tc := range []struct {
+		name, payload string
+		wantErr       bool
+	}{
+		{"empty result", `{}`, false},
+		{"result file not found", "!", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, f, c := setup(t)
+			f.override["GET "+harborRunPath] = `{"name":"` + res + harborRunPath + `","evaluationResults":{"evaluationSet":"` + res + `evaluationSets/789",
+				"summaryMetrics":{"metrics":{"coding-agent/harbor":{"mean":0.5},"coding-agent/harbor_failed_items":1}}}}`
+			f.override["GET evaluationSets/789"] = `{"name":"` + res + `evaluationSets/789","evaluationItems":["` + res + `evaluationItems/10","` + res + `evaluationItems/11"]}`
+			for _, id := range []string{"10", "11"} {
+				f.override["GET evaluationItems/"+id] = `{"name":"` + res + `evaluationItems/` + id + `","evaluationItemType":"RESULT","gcsUri":"gs://bucket/` + id + `.json"}`
+			}
+			f.override["GET /storage/v1/b/bucket/o/10.json"] = `{"candidateResults":[{"candidate":"coding-agent","metric":"harbor/reward","score":1.0}],"harborTask":{"dataset":"d","task":"t"}}`
+			f.override["GET /storage/v1/b/bucket/o/11.json"] = tc.payload
+
+			run, err := c.Runs.Get(ctx, "456", evalsgo.WithResultItems())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(run.ResultItems) != 2 {
+				t.Fatalf("got %d result items, want 2", len(run.ResultItems))
+			}
+			if r := run.ResultItems[0].Result; r == nil || len(r.CandidateResults) != 1 {
+				t.Errorf("read item: result = %+v, want one candidate result", r)
+			}
+			unread := run.ResultItems[1]
+			if r := unread.Result; r != nil && (len(r.CandidateResults) != 0 || r.Request != nil) {
+				t.Errorf("unread item: result = %+v, want none", r)
+			}
+			if got := unread.PayloadErr() != nil; got != tc.wantErr {
+				t.Errorf("unread item: PayloadErr = %v, want error: %v", unread.PayloadErr(), tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestRunsGetHarborDropsUnknownFields(t *testing.T) {
 	want := map[string]evalsgo.InferenceConfig{"coding-agent": {HarborRun: &evalsgo.HarborRunConfig{
 		CodingAgent: &evalsgo.HarborCodingAgent{Agent: "antigravity-cli"}}}}
