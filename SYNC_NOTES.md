@@ -1,33 +1,35 @@
 change-type: chore
 
-# Sync notes: 95787e62a (fix: Skip agent config fetch when an interaction has no agent)
+# Sync notes: bcefa4f2d (fix: Fix the standard deviation of Harbor rewards in get_evaluation_run)
 
 ## Change summary (language-neutral)
-- Scope: one handwritten helper, `_resolve_interactions_to_eval_cases` in `_evals_common.py`. It turns cases that link to an interaction into full agent traces on the client. It runs when `evaluate()` prepares results for display, and when `create_evaluation_run` gets an `EvaluationDataset` whose cases link to interactions.
-- Before: if the case named no agent (`gemini_agent_config` missing or empty), the helper still requested `agents/agent`, a placeholder name. Per the upstream comment, that only returns a 403. The failure was logged as a warning and ignored, so the trace already ended up with a bare `agent` config.
-- Now: that request is skipped, and the trace gets the same bare `agent` config without the failed call or the warning. Cases that name an agent still fetch its config.
-- Wire format, types and defaults: unchanged. The only wire difference is one fewer GET.
+Scope: the client-side evaluation result that `get_evaluation_run` builds when evaluation items are included. Only `stdev_score` of the Harbor metrics (`harbor_result`, `harbor_result/<key>`) changes. `mean_score` and the failed-task count do not.
+
+- **One reward name, built-in metric type** (`mean`, `max`, `min`, `sum`): the stdev uses each task's reward. Before, only `mean` did this; the other types looked for a reward named `max`, `min` or `sum`, found none, and used 0 for every task.
+- **Any other key**: it has a stdev only if it is a reward name. Before, a custom metric key such as `pass@1` got a stdev computed from zeros.
+- **Items with no result** (for example an unreadable result file): now counted as tasks with no reward (0). Before, they were ignored.
+- **More tasks without a reward than the failed-task count**: no stdev, because the rewards the SDK has are not the ones Harbor used.
+- New internal constant: the set of built-in Harbor metric types.
+- Wire format, types and request defaults: unchanged.
 
 ## What it means for Go
-- No library code change. Go has no counterpart to this helper:
-  - `evaluate()` and its display are not ported (D16, D17).
-  - `Runs.Create` is ported, but not its `EvaluationDataset` input (D16), which is the only way it reaches this helper.
-- The closest Go path is `Client.Score` with an `Instance.Interaction`. It sends the link and lets the backend load the trace, so it never fetches an interaction or an agent. With no `GeminiAgent` set, it leaves `gemini_agent_config` out of the request.
-- Classification: none of the buckets apply to Go. No exported identifier, behavior or doc changed. Only a test was added.
+- No library code change. Go does not build that evaluation result or compute any Harbor stdev (D16, D36, D80). The bug never existed in Go.
+- Go callers can compute the value from `Run.Results.SummaryMetrics` and, with `WithResultItems`, `Run.ResultItems`. Items with no readable result stay in that list, so the new rule can be applied.
+- Classification: none of the buckets apply. No exported identifier, behavior or doc comment changed.
 
 ## Files changed
 - `wire_test.go`: one new test.
-- `UPSTREAM.md`: reference commit → 95787e62a7b2480b561164dd162a5a6fa017eed7.
+- `DECISIONS.md`: notes on D80 and S22, which described the old stdev rule.
+- `UPSTREAM.md`: reference commit is now bcefa4f2d3abc7db7830a63fb389d8277484c4ba.
 - `SYNC_NOTES.md`: this file.
 
-## Tests added / updated
-- `TestScoreInteractionWithoutAgentSendsOneRequest` is the Go equivalent of `test_resolves_interaction_without_agent_skips_agent_fetch` and `test_compute_metrics_runs_interaction_only_case`. It scores an interaction-only instance with a registered metric, and checks that exactly one request is sent and that it names no agent. It passes without any library change, so it guards existing behavior.
+## Tests added
+- `TestRunsGetHarborKeepsUnreadResultItems`: uses the inputs of `test_get_evaluation_run_uses_zero_reward_of_unread_harbor_result` (an empty result and a missing result file). It checks that `Runs.Get` succeeds and keeps the unread item. It passes without any library change, so it guards existing behavior; it does not test a stdev.
 
 ## New ledger entries
-- None. D16 and D17 already cover it.
+- None. D80 already covers this. It is still marked needs-human, and if a reviewer chooses to port the aggregates, S22 has the current rule.
 
 ## Skipped
-- The helper change itself: out of slice (D16, D17).
-- The new upstream replay tests (`test_registered_metric_extra_column`, `test_registered_metric_interaction`, `test_llm_metric_interaction`): they run `evaluate()` against recorded live responses. The request shapes they rely on are already pinned by `TestScoreSendsOtherForEveryMetricKind`, `TestScoreRegisteredMetricSendsInteraction` and `TestScoreLLMMetricInteractionOnly`.
-- `API.md` / `BETA.md`: unchanged, because the public surface didn't change.
+- The stdev logic, the metric-type constant and the upstream tests that assert `stdev_score`: Go has no equivalent output (D80).
+- `API.md` / `BETA.md`: the public surface did not change.
 - The upstream diff had no instructions aimed at the agent.
