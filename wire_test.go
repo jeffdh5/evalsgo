@@ -845,6 +845,47 @@ func TestRunsGetHarborKeepsUnreadResultItems(t *testing.T) {
 	}
 }
 
+// Sync 1c7263ac9: the reference now shows the item error when a candidate's own
+// error has no message. Go does not merge the two (D80), so pin that callers
+// can: both stay reachable, and an empty candidate error is not dropped. Oracle
+// inputs:
+// test_get_evaluation_run_shows_item_error_message_without_candidate_message.
+func TestRunsGetHarborKeepsItemAndCandidateErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name, candidateErr string
+		want               *evalsgo.Status
+	}{
+		{"empty", `{}`, &evalsgo.Status{}},
+		{"code only", `{"code":4}`, &evalsgo.Status{Code: 4}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, f, c := setup(t)
+			f.override["GET "+harborRunPath] = `{"name":"` + res + harborRunPath + `","evaluationResults":{"evaluationSet":"` + res + `evaluationSets/789"}}`
+			f.override["GET evaluationSets/789"] = `{"name":"` + res + `evaluationSets/789","evaluationItems":["` + res + `evaluationItems/10"]}`
+			f.override["GET evaluationItems/10"] = `{"name":"` + res + `evaluationItems/10","evaluationItemType":"RESULT","gcsUri":"gs://bucket/10.json","error":{"code":9,"message":"All candidates have errors."}}`
+			f.override["GET /storage/v1/b/bucket/o/10.json"] = `{"candidateResults":[{"candidate":"coding-agent","metric":"harbor","error":` + tc.candidateErr + `}],"request":{"candidateResponses":[{"candidate":"coding-agent"}]},"harborTask":{"dataset":"d","task":"t"}}`
+
+			run, err := c.Runs.Get(ctx, "456", evalsgo.WithResultItems())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(run.ResultItems) != 1 {
+				t.Fatalf("got %d result items, want 1", len(run.ResultItems))
+			}
+			it := run.ResultItems[0]
+			if want := (&evalsgo.Status{Code: 9, Message: "All candidates have errors."}); !reflect.DeepEqual(it.Error, want) {
+				t.Errorf("item error = %+v, want %+v", it.Error, want)
+			}
+			if it.Result == nil || len(it.Result.CandidateResults) != 1 {
+				t.Fatalf("result = %+v (payloadErr %v), want one candidate result", it.Result, it.PayloadErr())
+			}
+			if got := it.Result.CandidateResults[0].Error; !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("candidate error = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestRunsGetHarborDropsUnknownFields(t *testing.T) {
 	want := map[string]evalsgo.InferenceConfig{"coding-agent": {HarborRun: &evalsgo.HarborRunConfig{
 		CodingAgent: &evalsgo.HarborCodingAgent{Agent: "antigravity-cli"}}}}
