@@ -644,6 +644,7 @@ Total decisions: 82 (D1–D82), plus 23 surprises (S1–S23).
 - blast radius: public-api
 - status: agent — needs-human
 - note (bcefa4f2d): the reference fixed that stdev; still no Go code change under A. Callers who recompute it should follow the current rule in S22. The items it newly counts (no readable result) stay in `ResultItems`, pinned by `TestRunsGetHarborKeepsUnreadResultItems`.
+- note (1c7263ac9): two more fixes in that conversion; still no Go code change under A. The candidate error now wins over the item error only when it has a message; otherwise the item error is shown. Harbor aggregates are now sorted by metric name, then candidate (compared as `<candidate>/`, so `agent-v2` comes before `agent`), and still come before the other metrics. Go does not merge the errors (both stay reachable, pinned by `TestRunsGetHarborKeepsItemAndCandidateErrors`), and `SummaryMetrics` is a map with no order.
 
 ## S. Sync dc2ec5ef8 (predefined metrics default to their latest versions)
 
