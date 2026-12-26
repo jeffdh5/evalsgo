@@ -137,9 +137,10 @@ func WithMetadata(md map[string]any) Option {
 // WithOverwrite makes Sets.ImportHarbor replace the items of an existing
 // evaluation set instead of creating a new one. setName is the full resource
 // name (projects/{p}/locations/{l}/evaluationSets/{id}) of a set that was
-// itself imported from a Harbor dataset; it is sent as given. It cannot be
-// combined with WithDisplayName or WithMetadata, which the server would
-// ignore. Accepted by Sets.ImportHarbor.
+// itself imported from a Harbor dataset; it is sent as given. If that set has
+// an encryption key, pass the same key with WithEncryptionKey; if it has none,
+// leave WithEncryptionKey out. It cannot be combined with WithDisplayName or
+// WithMetadata, which the server would ignore. Accepted by Sets.ImportHarbor.
 func WithOverwrite(setName string) Option {
 	return Option{"WithOverwrite", []string{opSetsHarbor}, func(c *callConfig) { c.overwrite = &setName }}
 }
@@ -157,10 +158,11 @@ func WithUpdateMask(paths ...string) Option {
 }
 
 // WithEncryptionKey secures the created resource with a customer-managed
-// Cloud KMS key (encryptionSpec.kms_key_name). Accepted by Sets.Create,
-// Runs.Create and Metrics.Create.
+// Cloud KMS key (encryptionSpec.kms_key_name). With WithOverwrite it must
+// instead match the key of the existing set. Accepted by Sets.Create,
+// Sets.ImportHarbor (the imported set), Runs.Create and Metrics.Create.
 func WithEncryptionKey(kmsKeyName string) Option {
-	return Option{"WithEncryptionKey", []string{opSetsCreate, opRunsCreate, opMetricCreate}, func(c *callConfig) { c.encryptionKey = kmsKeyName }}
+	return Option{"WithEncryptionKey", []string{opSetsCreate, opSetsHarbor, opRunsCreate, opMetricCreate}, func(c *callConfig) { c.encryptionKey = kmsKeyName }}
 }
 
 // WithServiceAccount sets the service account the evaluation run uses to

@@ -241,8 +241,9 @@ func importedSet(cc *callConfig) map[string]any {
 // dataset's dataset.toml. Item payloads stay with the dataset, so there is no
 // destination prefix. By default a new set is created; WithOverwrite replaces
 // the items of an existing set imported from a Harbor dataset. Accepts
-// WithDisplayName and WithMetadata (of the new set), WithOverwrite, WithRaw
-// and WithoutValidation.
+// WithDisplayName and WithMetadata (of the new set), WithEncryptionKey (of the
+// new set, or matching the overwritten one), WithOverwrite, WithRaw and
+// WithoutValidation.
 func (s *Sets) ImportHarbor(ctx context.Context, gcsURI string, opts ...Option) (*Operation, error) {
 	cc, err := collect(opSetsHarbor, opts)
 	if err != nil {
@@ -264,6 +265,9 @@ func (s *Sets) ImportHarbor(ctx context.Context, gcsURI string, opts ...Option) 
 		}
 		set = map[string]any{"name": *cc.overwrite}
 		body["importMode"] = "OVERWRITE"
+	}
+	if cc.encryptionKey != "" {
+		set["encryption_spec"] = map[string]any{"kms_key_name": cc.encryptionKey}
 	}
 	body["evaluationSet"] = set
 	resp, err := s.c.send(ctx, opSetsHarbor, http.MethodPost, "evaluationSets:import", body, cc, validateImportBody)

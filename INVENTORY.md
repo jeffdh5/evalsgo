@@ -56,7 +56,7 @@ Gemini Enterprise Agent Platform mode"). Paths are relative to
 - EvaluationRunPromptTemplate: `prompt_template` | `gcs_uri` ("Only one ... If
   both are provided, an error will be raised").
 - Import source: `gcs_source` | `inline_source` | `cloud_trace_source` | `harbor_dataset` (bbeab40a5)
-- Import mode (enum, bbeab40a5): IMPORT_MODE_UNSPECIFIED (create new set) | OVERWRITE (replace items of `evaluation_set.name`; Harbor sets only)
+- Import mode (enum, bbeab40a5): IMPORT_MODE_UNSPECIFIED (create new set) | OVERWRITE (replace items of `evaluation_set.name`; Harbor sets only; c96a4e6e3: `evaluation_set.encryption_spec` must match that set, other fields ignored)
   (exactly one, checked by the reference).
 - EvaluateInstancesRequest input: bleu | exact_match | rouge | pointwise |
   pairwise | tool_call_valid | tool_name_match | tool_parameter_key_match |
