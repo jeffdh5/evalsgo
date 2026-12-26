@@ -1,33 +1,34 @@
-change-type: chore
+change-type: feat
 
-# Sync notes: 1c7263ac9 (fix: Sort Harbor summary metrics by name and use the item error for an empty candidate error)
+# Sync notes: c96a4e6e3 (docs: update discovery doc)
 
 ## Change summary (language-neutral)
-Scope: the client-side evaluation result that `get_evaluation_run` builds when evaluation items are included.
-
-- **Order of the Harbor summary metrics**: now sorted by metric name, then by candidate. Before, they were grouped by candidate. They still come before the other metrics. Candidates are compared as `<candidate>/`, which matches the order of the other metrics (`agent-v2` comes before `agent`).
-- **Error message of a metric result**: a candidate's own error is used only if it has a message. Otherwise the item error is used. Before, a candidate error with no message (for example `{"code": 4}`) hid the item error. This applies to all items, not only Harbor ones.
-- Wire format, types and request defaults: unchanged.
+- **Import mode, documented contract**: when an import overwrites an existing evaluation set, `evaluation_set.encryption_spec` must match that set's encryption spec (unset if it has none). Before, the doc said every field except `name` was ignored. The other fields are still ignored.
+- `AiGeneratedLikelihood` enum: moved within the file, and its description now starts with "Output only." Values are unchanged.
+- `DetectContentResponse.model_version`: quote style in the description only.
+- Wire format, types and defaults: unchanged. The reference could already send `encryption_spec` on an import.
 
 ## What it means for Go
-- No library code change. Go does not build that evaluation result (D16, D36, D80), so it has neither the ordered metric list nor the merged error message.
-- `Run.Results.SummaryMetrics` is a map in wire form, with no order.
-- With `WithResultItems`, both errors stay reachable: `EvaluationItem.Error` and `CandidateResult.Error`. Callers who want one message can apply the new rule themselves.
-- Classification: none of the buckets apply. No exported identifier, behavior or doc comment changed.
+- **feature**: `Sets.ImportHarbor` now accepts `WithEncryptionKey`. Before, it rejected the option, so overwriting an encrypted set was only possible through `WithRaw`. The key is sent as `evaluationSet.encryption_spec.kms_key_name`, with or without `WithOverwrite`.
+- The docs of `WithOverwrite`, `WithEncryptionKey` and `ImportHarbor` state the matching rule. Go does not check the match before sending; that is left to the server.
+- No exported identifier was added, removed or changed. Calls that worked before send the same body.
 
 ## Files changed
-- `wire_test.go`: one new test.
-- `DECISIONS.md`: a note on D80 with the new rules.
-- `UPSTREAM.md`: reference commit is now 1c7263ac9cb549397e1772adcbe740f9c166792c.
+- `options.go`, `sets.go`: the option and its docs.
+- `wire_test.go`: new test cases.
+- `DECISIONS.md`: D83, and an update line on D58.
+- `API.md`, `INVENTORY.md`: the matching rule.
+- `UPSTREAM.md`: reference commit is now c96a4e6e30a22feb40e15729342367e5f50d0614.
 - `SYNC_NOTES.md`: this file.
 
 ## Tests added
-- `TestRunsGetHarborKeepsItemAndCandidateErrors`: uses the inputs of `test_get_evaluation_run_shows_item_error_message_without_candidate_message` (candidate error `{}` and `{"code": 4}`). It checks that `Runs.Get` keeps both errors. It passes without any library change, so it guards existing behavior; it does not test the fallback itself.
+- Two cases in `TestSetsImportHarborWire`: overwrite with a key, and a new set with a key. The upstream commit has no tests, so the expected bodies come from the enum doc and the reference's import request converter.
 
 ## New ledger entries
-- None. D80 already covers this and is still marked needs-human.
+- D83 (needs-human): `WithEncryptionKey` on `Sets.ImportHarbor`.
 
 ## Skipped
-- The sorting, the error fallback and the two upstream ordering tests: Go has no equivalent output (D80).
-- `API.md` / `BETA.md`: the public surface did not change.
+- `AiGeneratedLikelihood` and `DetectContentResponse`: content detection is not part of the evals port.
+- `WithEncryptionKey` on `Sets.Import`: it cannot overwrite, so this commit does not affect it. It still has no option for encrypting the new set.
+- `BETA.md`: beta status did not change.
 - The upstream diff had no instructions aimed at the agent.
