@@ -257,6 +257,19 @@ func TestSetsImportHarborWire(t *testing.T) {
 	wantBody(t, f.last().Body, `{"evaluationSet":{"name":"`+target+`"},
 		"harborDataset":{"gcs_uri":"gs://bucket/dataset"},"importMode":"OVERWRITE"}`)
 
+	// ImportMode doc (reference c96a4e6e3): evaluation_set.encryption_spec must
+	// match the overwritten set's, so it is sent next to the name.
+	if _, err := c.Sets.ImportHarbor(ctx, "gs://bucket/dataset", evalsgo.WithOverwrite(target), evalsgo.WithEncryptionKey(kms)); err != nil {
+		t.Fatal(err)
+	}
+	wantBody(t, f.last().Body, `{"evaluationSet":{"name":"`+target+`","encryption_spec":{"kms_key_name":"`+kms+`"}},
+		"harborDataset":{"gcs_uri":"gs://bucket/dataset"},"importMode":"OVERWRITE"}`)
+	if _, err := c.Sets.ImportHarbor(ctx, "gs://bucket/dataset", evalsgo.WithEncryptionKey(kms)); err != nil {
+		t.Fatal(err)
+	}
+	wantBody(t, f.last().Body, `{"evaluationSet":{"encryption_spec":{"kms_key_name":"`+kms+`"}},
+		"harborDataset":{"gcs_uri":"gs://bucket/dataset"}}`)
+
 	n := len(f.requests())
 	addDest := evalsgo.WithRaw(func(b map[string]any) {
 		b["gcsDestination"] = map[string]any{"output_uri_prefix": "gs://bucket/output/"}

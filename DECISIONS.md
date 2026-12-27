@@ -35,7 +35,9 @@ Format per the go-sdk-taste skill (v2). A human edits `status: agent` to
 
 - **D80** Harbor reward aggregates (`harbor_result` mean/stdev/failed count, renamed item metrics, candidate-over-item error) are not ported: they live only in the reference's client-side EvaluationResult, which Go does not build (D16/D36); inputs stay reachable raw (sync 981e63eb7).
 
-Total decisions: 82 (D1–D82), plus 23 surprises (S1–S23).
+- **D83** `WithEncryptionKey` is now accepted by Sets.ImportHarbor, for new and overwritten sets; the match with the overwritten set's key is documented, not checked (sync c96a4e6e3).
+
+Total decisions: 83 (D1–D83), plus 23 surprises (S1–S23).
 
 ---
 
@@ -467,6 +469,7 @@ Total decisions: 82 (D1–D82), plus 23 surprises (S1–S23).
 ### D58: Import mode (IMPORT_MODE_UNSPECIFIED | OVERWRITE)
 - options: A) `WithOverwrite(setName)` accepted only by ImportHarbor: sends `importMode:"OVERWRITE"` and `evaluationSet:{"name": setName}`; combining with WithDisplayName/WithMetadata errors before sending B) exported `ImportMode` enum + `WithImportMode(mode)` plus a separate target-name option on both import calls C) `WithOverwrite` on both Import and ImportHarbor, left to the server
 - pick: A — why: the enum has one non-default value, and `evaluation_set.name` matters only with it, so the option carries both (R5/R6); doc "supported only for harbor_dataset" → R19 type-level via the per-call option check; doc "the other fields are ignored" → reject display name/metadata instead of silently dropping them (R19; the reference does not check this). IMPORT_MODE_UNSPECIFIED is the default and not exposed. Reference oracle body: `{"importMode":"OVERWRITE","evaluationSet":{"name":...}}`.
+- update (c96a4e6e3): the enum doc no longer lists `encryption_spec` among the ignored fields; it must match the existing set, see D83. The pick is unchanged.
 - confidence: med
 - blast radius: public-api
 - status: agent — needs-human
@@ -660,6 +663,15 @@ Total decisions: 82 (D1–D82), plus 23 surprises (S1–S23).
 - pick: A — why: the reference only documents the constraint (commit body, METRIC_LATEST_SPEC_NAME comment) and has no client-side check; B would encode a server-side region list that can change and is not stated as a hard API limit (R19 covers documented limits, but here the remedy is a flag the server honours, so the server is the authority); C/D invent business logic. Cost: with a regional client (e.g. us-central1, this package's test default) an unversioned metric now fails at the server instead of working, for Score and Runs.Create alike. Note `WithCrossRegionModel` is accepted only by Runs.Create and Score, which are the only calls that send predefined metrics.
 - confidence: med
 - blast radius: behavior
+- status: agent — needs-human
+
+## Sync c96a4e6e3 (encryption spec when overwriting an evaluation set)
+
+### D83: How to pass the encryption spec an overwrite must match
+- options: A) accept the existing `WithEncryptionKey` in Sets.ImportHarbor, with or without WithOverwrite, and leave the match to the server B) accept it only together with WithOverwrite C) docs only, the key goes through WithRaw D) A plus fetching the set first to check or fill in its key
+- pick: A — why: the enum doc now says `evaluation_set.encryption_spec` must match the existing set's (unset if it has none), so without the option an encrypted set could not be overwritten except via WithRaw; no new identifier is needed. The field is equally valid on a new set (Runs.Create already sends it on its hidden Harbor import, D73), so B would be an artificial limit. D adds a request the reference does not make. Sent as `encryption_spec.kms_key_name` inside `evaluationSet` (D15). Sets.Import still does not take the option: this commit does not concern it.
+- confidence: med
+- blast radius: public-api
 - status: agent — needs-human
 
 ## Surprises (reference behavior worth a look)
