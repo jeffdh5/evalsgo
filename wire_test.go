@@ -1679,6 +1679,34 @@ func TestManagedAgentDefaultMetrics(t *testing.T) {
 	}
 }
 
+// Sync a023d7343: the reference rewired its metric name validator without
+// changing the rule: a name is lower-cased and cannot be empty. Mirrors
+// test_metric_name_validation_lowercase and
+// test_metric_subclass_name_validation for each constructor that lower-cases.
+func TestMetricNameValidation(t *testing.T) {
+	ctx, f, c := setup(t)
+	for kind, build := range map[string]func(name string) evalsgo.Metric{
+		"LLM": func(n string) evalsgo.Metric { return evalsgo.LLM(n, "Evaluate {response}") },
+		"CodeExecution": func(n string) evalsgo.Metric {
+			return evalsgo.CodeExecution(n, "def evaluate(instance):\n  return 1.0")
+		},
+		"Registered": func(n string) evalsgo.Metric { return evalsgo.Registered(n, res+"evaluationMetrics/42") },
+	} {
+		for in, want := range map[string]string{"MixedCaseMetric": "mixedcasemetric", "already_lower": "already_lower"} {
+			if got := build(in).Name(); got != want {
+				t.Errorf("%s(%q).Name() = %q, want %q", kind, in, got, want)
+			}
+		}
+		_, err := c.Score(ctx, evalsgo.MetricInstance(evalsgo.Instance{Response: "x"}, build("")))
+		if err == nil || !strings.Contains(err.Error(), "metric name cannot be empty") {
+			t.Errorf("%s with an empty name: err = %v, want metric name cannot be empty", kind, err)
+		}
+	}
+	if n := len(f.requests()); n != 0 {
+		t.Errorf("empty metric names sent %d requests", n)
+	}
+}
+
 func TestMetricValidation(t *testing.T) {
 	ctx, f, c := setup(t)
 	bad := map[string]evalsgo.Metric{
