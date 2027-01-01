@@ -6,3 +6,5 @@
 - `3ae57639e` fix: bound OTLP span attribute sizes and log HTTP 4xx details in ADK templates: out-of-slice; no in-scope method, type or helper touched
 - `15509b76d` feat: emit deploy-time warning when Agent Runtime or Agent Engine defaults to the shared service agent: out-of-slice; no in-scope method, type or helper touched
 - `1bad7cf44` fix: deduplicate re-sent session artifacts in AdkApp: out-of-slice; no in-scope method, type or helper touched
+- `15509b76d` feat: emit deploy-time warning when Agent Runtime or Agent Engine defaults to the shared service agent: out-of-slice; no in-scope method, type or helper touched
+- `1bad7cf44` fix: deduplicate re-sent session artifacts in AdkApp: out-of-slice; no in-scope method, type or helper touched
